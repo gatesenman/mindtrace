@@ -1,0 +1,98 @@
+# 知迹 MindTrace 2.3
+
+[English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt.md) · [Русский](README.ru.md)
+
+把每天散落在浏览器、IDE、文档、下载、截屏和各个窗口里的操作，**经你授权后**整理成可复用的个人数字资产，并沉淀为 **LLM 维护的 Wiki + 记忆库**。
+
+把每天散落在浏览器、IDE、文档、下载、截屏和各个窗口里的操作，**经你授权后**整理成可复用的个人数字资产，并沉淀为 **LLM 维护的 Wiki + 记忆库**。
+
+- **本地优先**：数据默认只存在本机 `userData`
+- **分项授权**：窗口 / 浏览器 / IDE / 笔记 / 下载 / 最近文件 / UI Automation / 剪贴板 / 截屏识图 —— **默认全部关闭**
+- **不卡顿架构**：采集走低优先级 Worker（事件总线 + 批处理 + CPU/电量预算），目标平均 CPU <3%、内存 <300MB
+- **时间线缩放**：小时 / 天 / 周 / 月 汇总卷
+- **知识库 · 记忆 · 日历（2.3）**：电脑上发生的一切 → 带引用的实体页、关于你的记忆、计划 vs 实际的日历；一个「待处理」中心统一确认
+- **LLM Wiki**：时间卷 · 实体页 · 记忆条目，可导出 Obsidian
+- **可被其他 AI 使用**：本机 HTTP API + MCP Server（`api.port+1`）
+- **企业级界面**：自定义标题栏、可折叠侧栏、Ctrl+K 命令面板、KPI/图表、双主题
+- **体验示例数据**：无需真实采集即可预览完整界面
+
+> 不是监控软件。不做密码键盘记录，不破解微信数据库，不默认上传云端。详见下方「明确不做」。
+
+设计文档：[`../mindtrace-design/UNIFIED-2.3.md`](../mindtrace-design/UNIFIED-2.3.md)（2.3 总体架构） · [`../mindtrace-design/PRD-2.0.md`](../mindtrace-design/PRD-2.0.md) · [`../mindtrace-design/DESIGN-SYSTEM-2.md`](../mindtrace-design/DESIGN-SYSTEM-2.md) · [`../mindtrace-design/DESIGN.md`](../mindtrace-design/DESIGN.md)
+
+产物目录：`dist/`
+
+| 文件 | 说明 |
+|------|------|
+| `MindTrace-2.1.0-setup.exe` | **NSIS 安装包**（简体中文、可选目录、桌面/开始菜单快捷方式） |
+| `MindTrace-2.1.0-portable.exe` | 便携版，免安装直接运行 |
+| `MindTrace-2.1.0-win-x64.zip` | 绿色解压版 |
+| `MindTrace-2.1.0-source.zip` | 源码包（开发用） |
+
+## 界面截图
+
+![仪表盘](screenshots/05-dashboard.png)
+
+*仪表盘*
+
+![时间线](screenshots/06-timeline.png)
+
+*时间线*
+
+![知识库](screenshots/07-knowledge.png)
+
+*知识库*
+
+![对话](screenshots/08-chat.png)
+
+*对话*
+
+![设置](screenshots/10-settings.png)
+
+*设置*
+
+![仪表盘（深色）](screenshots/11-dashboard-dark.png)
+
+*仪表盘（深色）*
+
+## 安装
+
+产物目录：`dist/`
+
+| 文件 | 说明 |
+|------|------|
+| `MindTrace-2.1.0-setup.exe` | **NSIS 安装包**（简体中文、可选目录、桌面/开始菜单快捷方式） |
+| `MindTrace-2.1.0-portable.exe` | 便携版，免安装直接运行 |
+| `MindTrace-2.1.0-win-x64.zip` | 绿色解压版 |
+| `MindTrace-2.1.0-source.zip` | 源码包（开发用） |
+
+若 Windows SmartScreen 提示「未知发布者」，选择「仍要运行」（本地/开源构建未做代码签名属正常）。
+
+## 配置
+
+OCR，务必填写支持图像输入的 **视觉模型**（如 `gpt-4o`、`qwen-vl-plus`、`llava`）。纯文本模型不能看图；**视觉模型可留空**——截屏仍会本地保存，只是跳过识图  
+4. 本地 Ollama 可不填 Key；识图请用 `llava` / `qwen2-vl` 等视觉模型  
+
+功能入口：
+
+- 今日页 **生成本日摘要** → 日刊 + 卡片增量  
+- 知识库 **从近况抽取卡片** / 主题聚类  
+- **Wiki** → 生成/浏览时间卷与实体页、记忆  
+- **问问历史** → 自然语言检索（回答带引用芯片）
+
+开发者可用内置 Mock：
+
+```bash
+node scripts/mock-openai-server.js 3921
+
+## 贡献
+
+欢迎通过 Issue 和 Pull Request 参与，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。参与时请遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+
+## 安全
+
+请通过 [GitHub Security Advisories](https://github.com/gatesenman/mindtrace/security/advisories/new) 私下报告安全漏洞，不要在公开 Issue 中报告。详见 [SECURITY.md](SECURITY.md)。
+
+## 许可证
+
+本项目使用 MIT 许可证。详见 [LICENSE](LICENSE) 文件。
