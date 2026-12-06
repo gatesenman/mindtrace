@@ -85,6 +85,8 @@ OCR，务必填写支持图像输入的 **视觉模型**（如 `gpt-4o`、`qwen-
 ```bash
 node scripts/mock-openai-server.js 3921
 
+```
+
 ## 贡献
 
 欢迎通过 Issue 和 Pull Request 参与，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。参与时请遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
