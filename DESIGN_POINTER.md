@@ -1,10 +1,10 @@
-# 设计规格在这里
+# Design specification pointer
 
-请阅读并对照实现：
+Detailed product / design specs for MindTrace live in a **separate local working tree**, not in this repository:
 
-- **主规格**：`/workspace/mindtrace-design/DESIGN.md`
-- **HTML 示意**：`/workspace/mindtrace-design/mockups/index.html`
-- **交接说明**：`/workspace/mindtrace-design/HANDOFF.md`
-- **评审日志**：`/workspace/mindtrace-design/REVIEW.md`
+- Typical local path used during development: `mindtrace-design/` (sibling checkout next to this repo)
+- Expected contents there: `DESIGN.md`, `UNIFIED-2.3.md`, `PRD-2.0.md`, `DESIGN-SYSTEM-2.md`, HTML mockups, `HANDOFF.md`, `REVIEW.md`
 
-设计 Agent 会持续评审并做安全的小修补；大改请先看 REVIEW。
+Those files are **not published in `gatesenman/mindtrace`**. If you only have this GitHub repo, treat this note as the pointer: ask the owner for the design pack, or work from the in-repo README / source.
+
+Do not invent or commit those design docs here unless the owner explicitly adds them.
