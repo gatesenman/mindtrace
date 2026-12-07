@@ -47,9 +47,9 @@
 
 *對話*
 
-![設置](screenshots/10-settings.png)
+![設定](screenshots/10-settings.png)
 
-*設置*
+*設定*
 
 ![儀錶盤（深色）](screenshots/11-dashboard-dark.png)
 
