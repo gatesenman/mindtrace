@@ -18,7 +18,7 @@
 
 > 不是監控軟體。不做密碼鍵盤記錄，不破解微信資料庫，不預設上傳雲端。詳見下方「明確不做」。
 
-設計文檔：[`../mindtrace-design/UNIFIED-2.3.md`](../mindtrace-design/UNIFIED-2.3.md)（2.3 總體架構） · [`../mindtrace-design/PRD-2.0.md`](../mindtrace-design/PRD-2.0.md) · [`../mindtrace-design/DESIGN-SYSTEM-2.md`](../mindtrace-design/DESIGN-SYSTEM-2.md) · [`../mindtrace-design/DESIGN.md`](../mindtrace-design/DESIGN.md)
+設計文件：詳見倉庫內 [DESIGN_POINTER.md](DESIGN_POINTER.md)（完整規格在獨立的本地 `mindtrace-design/` 工作區，**不在**本 GitHub 倉庫內）。
 
 產物目錄：`dist/`
 

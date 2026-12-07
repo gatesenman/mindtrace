@@ -18,7 +18,7 @@
 
 > 不是监控软件。不做密码键盘记录，不破解微信数据库，不默认上传云端。详见下方「明确不做」。
 
-设计文档：[`../mindtrace-design/UNIFIED-2.3.md`](../mindtrace-design/UNIFIED-2.3.md)（2.3 总体架构） · [`../mindtrace-design/PRD-2.0.md`](../mindtrace-design/PRD-2.0.md) · [`../mindtrace-design/DESIGN-SYSTEM-2.md`](../mindtrace-design/DESIGN-SYSTEM-2.md) · [`../mindtrace-design/DESIGN.md`](../mindtrace-design/DESIGN.md)
+设计文档：详见仓库内 [DESIGN_POINTER.md](DESIGN_POINTER.md)（完整规格在独立的本地 `mindtrace-design/` 工作区，**不在**本 GitHub 仓库内）。
 
 产物目录：`dist/`
 
