@@ -64,6 +64,14 @@ Suggestions:
 2. Recommended temperature `0.2–0.4` (more stable for structured summaries)  
 3. If you want to use screenshot image recognition
 
+## Local privacy
+
+MindTrace collects only after authorization and lets you select the supported sources separately. Screenshot capture saves a matching, allowed foreground window. Sensitive and excluded windows are skipped. Browser history is read in memory.
+
+MindTrace encrypts its local database, screenshots, settings, and crash log with keys protected by the operating system account. Upgrades migrate existing files at startup. A secure OS key store is required. Use an encrypted backup for recovery on another account or computer. Programs running as the same unlocked user can still access data available to that account. Explicit exports, such as Markdown, are saved in the format you select.
+
+Local-only mode is enabled by default, including after migration from plaintext settings. Re-enable remote AI in **Settings → Models and budget** if needed. Remote models require HTTPS, and remote screenshot recognition has its own opt-in.
+
 ## Backup and restore
 
 In **Settings → Encrypted backup and restore**, choose a passphrase of at least eight characters and export an `.mtbak` file. The file contains MindTrace records and available screenshots. Keep the passphrase somewhere safe. You will need it to restore the file.

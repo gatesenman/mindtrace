@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
 $null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
@@ -23,13 +24,21 @@ while ($true) {
   try {
     if ($line -eq '__probe__') { @{ ok = [bool]$engine; langs = $langs; lang = $(if ($engine) { $engine.RecognizerLanguage.LanguageTag } else { '' }) } | ConvertTo-Json -Compress; [Console]::Out.Flush(); continue }
     if (-not $engine) { throw '系统未安装任何 OCR 语言包' }
-    $f = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($line)) ([Windows.Storage.StorageFile])
-    $s = Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-    $d = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $b = Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-    $r = Await ($engine.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult])
-    $s.Dispose()
-    @{ ok = $true; lines = @($r.Lines | ForEach-Object { $_.Text }) } | ConvertTo-Json -Compress -Depth 3
+    if ($line.StartsWith('png:')) {
+      $memory = [System.IO.MemoryStream]::new([Convert]::FromBase64String($line.Substring(4)))
+      $s = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($memory)
+    } else {
+      $f = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($line)) ([Windows.Storage.StorageFile])
+      $s = Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    }
+    try {
+      $d = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder])
+      $b = Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+      try {
+        $r = Await ($engine.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult])
+        @{ ok = $true; lines = @($r.Lines | ForEach-Object { $_.Text }) } | ConvertTo-Json -Compress -Depth 3
+      } finally { $b.Dispose() }
+    } finally { $s.Dispose() }
   } catch { @{ ok = $false; error = "$($_.Exception.Message)" } | ConvertTo-Json -Compress }
   [Console]::Out.Flush()
 }
@@ -44,11 +53,12 @@ async function probe() {
   return probed;
 }
 /** 识别图片 → {ok, lines, text, ms, cached}; key 一般用 phash，命中缓存则不重复识别 */
-async function recognize(file, { key } = {}) {
+async function recognize(image, { key } = {}) {
   if (!supported()) return { ok: false, error: 'unsupported' };
   if (key && cache.has(key)) return { ...cache.get(key), cached: true };
   const t0 = Date.now();
-  let r; try { r = await getHost().request(file); } catch (e) { return { ok: false, error: e.message }; }
+  const input = Buffer.isBuffer(image) ? 'png:' + image.toString('base64') : image;
+  let r; try { r = await getHost().request(input); } catch (e) { return { ok: false, error: e.message }; }
   if (!r || !r.ok) return { ok: false, error: r?.error || 'OCR 失败' };
   const lines = dedup.normalize(r.lines || []);
   const out = { ok: true, lines, text: lines.join('\n'), ms: Date.now() - t0 };

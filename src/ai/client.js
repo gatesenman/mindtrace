@@ -165,7 +165,7 @@ async function visionDescribe(cfg, imagePathOrBuffer, prompt, options = {}) {
       ]
     }
   ];
-  return chatCompletion(cfg, messages, { ...options, model, max_tokens: options.max_tokens || 800 });
+  return chatCompletion(cfg, messages, { ...options, purpose: 'vision', model, max_tokens: options.max_tokens || 800 });
 }
 
 function parseJsonLoose(text) {

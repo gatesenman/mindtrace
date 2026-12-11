@@ -3,20 +3,17 @@ const path = require('path'), fs = require('fs'), crypto = require('crypto');
 const { app, ipcMain, shell } = require('electron');
 
 function register({ store, getConfig, setConfig, v23 }) {
-  const dir = () => { const d = path.join(app.getPath('userData'), 'icon-cache'); fs.mkdirSync(d, { recursive: true }); return d; };
   const mem = new Map();
   const key = (s) => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 16);
-  const fromDisk = (k) => { const f = path.join(dir(), k + '.png'); if (fs.existsSync(f)) { const b = fs.readFileSync(f); return b.length ? 'data:image/png;base64,' + b.toString('base64') : ''; } return null; };
-  const toDisk = (k, buf) => { try { fs.writeFileSync(path.join(dir(), k + '.png'), buf || Buffer.alloc(0)); } catch (_) {} };
 
   async function exeIcon(exe) {
     const k = 'exe-' + key(exe.toLowerCase());
     if (mem.has(k)) return mem.get(k);
-    let v = fromDisk(k);
-    if (v == null) {
-      try { const img = await app.getFileIcon(exe, { size: 'normal' }); const png = img.isEmpty() ? null : img.toPNG(); toDisk(k, png); v = png ? 'data:image/png;base64,' + png.toString('base64') : ''; }
-      catch (_) { toDisk(k, null); v = ''; }
-    }
+    let v = '';
+    try {
+      const img = await app.getFileIcon(exe, { size: 'normal' });
+      if (!img.isEmpty()) v = 'data:image/png;base64,' + img.toPNG().toString('base64');
+    } catch (_) {}
     mem.set(k, v); return v;
   }
   async function favicon(url) {
@@ -24,21 +21,22 @@ function register({ store, getConfig, setConfig, v23 }) {
     const cfg = getConfig();
     const k = 'fav-' + key(host);
     if (mem.has(k)) return mem.get(k);
-    let v = fromDisk(k);
-    // 本地优先：仅本地模式或关闭网站图标时不联网
-    if (v == null && require('../net/gate').check(`https://${host}/`, cfg, 'favicon').ok) {
+    const gate = require('../net/gate');
+    let v = '';
+    if (gate.check(`https://${host}/`, cfg, 'favicon').ok) {
       try {
         const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 3000);
-        const r = await require('../net/gate').gatedFetch(`https://${host}/favicon.ico`, { signal: ctl.signal, redirect: 'follow' }, { cfg, purpose: 'favicon' }); clearTimeout(tm);
+        const r = await gate.gatedFetch(`https://${host}/favicon.ico`, { signal: ctl.signal, redirect: 'error' }, { cfg, purpose: 'favicon' }); clearTimeout(tm);
         const buf = r.ok ? Buffer.from(await r.arrayBuffer()) : null;
         const ok = buf && buf.length > 64 && buf.length < 200000;
         const { nativeImage } = require('electron');
         const img = ok ? nativeImage.createFromBuffer(buf) : null;
         const png = img && !img.isEmpty() ? img.resize({ width: 32, height: 32 }).toPNG() : (ok && /^\x89PNG/.test(buf.slice(0, 4).toString('latin1')) ? buf : null);
-        toDisk(k, png); v = png ? 'data:image/png;base64,' + png.toString('base64') : '';
-      } catch (_) { toDisk(k, null); v = ''; }
+        if (png) v = 'data:image/png;base64,' + png.toString('base64');
+      } catch (_) {}
     }
-    mem.set(k, v || ''); return v || '';
+    if (v) mem.set(k, v);
+    return v;
   }
   // 批量取图标：[{k, exe?, process?, url?}] → {k: dataUrl}
   ipcMain.handle('tl-icons', async (_e, list = []) => {

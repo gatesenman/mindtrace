@@ -27,7 +27,8 @@ const v23 = {
   search: require('../core/search'), budget: require('../core/budget'), demo: require('../core/demo'),
   kb: require('../kb'), memory: require('../memory'), calendar: require('../calendar'), zhtime: require('../calendar/zhtime')
 };
-const { installProcessHandlers, appendLog, getLogPath, initLogger } = require('./logger');
+const { installProcessHandlers, appendLog, getLogPath, initLogger, readLogTail } = require('./logger');
+const localStorage = require('../privacy/localStorage');
 
 let mainWindow = null;
 let tray = null;
@@ -1041,11 +1042,17 @@ function registerIpc() {
     if (!config.api.enabled) { config.api.enabled = true; saveConfig(config); try { apiServer.start({ getConfig }); mcpServer.start({ getConfig, hooks: { version: app.getVersion() } }); } catch (e) { appendLog('ERROR', 'ensureApi', e); } }
     else saveConfig(config);
   } });
-  ipcMain.handle('pro-get-rules', () => ({ rules: config.privacy.rules || [], sensitiveDetection: config.privacy.sensitiveDetection !== false, localOnly: !!config.privacy.localOnly }));
+  ipcMain.handle('pro-get-rules', () => ({
+    rules: config.privacy.rules || [],
+    sensitiveDetection: config.privacy.sensitiveDetection !== false,
+    localOnly: !!config.privacy.localOnly,
+    allowCloudVision: config.privacy.allowCloudVision === true,
+  }));
   ipcMain.handle('pro-set-rules', safe((_e, o = {}) => {
     if (Array.isArray(o.rules)) config.privacy.rules = o.rules.filter(r => r && r.match).map(r => ({ match: String(r.match), scope: r.scope === 'site' ? 'site' : 'app', mode: ['none', 'title', 'full'].includes(r.mode) ? r.mode : 'none' }));
     if (typeof o.sensitiveDetection === 'boolean') config.privacy.sensitiveDetection = o.sensitiveDetection;
     if (typeof o.localOnly === 'boolean') config.privacy.localOnly = o.localOnly;
+    if (typeof o.allowCloudVision === 'boolean') config.privacy.allowCloudVision = o.allowCloudVision;
     if (typeof o.monthlyBudgetUsd === 'number') config.ai.monthlyBudgetUsd = Math.max(0, o.monthlyBudgetUsd);
     saveConfig(config); pro.audit('privacy', 'update-rules', null, o);
     return { ok: true };
@@ -1117,18 +1124,30 @@ function registerIpc() {
   });
   ipcMain.handle('get-log-path', () => getLogPath());
   ipcMain.handle('open-log', async () => {
-    const p = getLogPath();
-    if (p) await shell.openPath(p);
-    return { ok: true, path: p };
+    await dialog.showMessageBox(mainWindow, {
+      title: '崩溃日志', message: '最近的应用日志',
+      detail: readLogTail(getLogPath(), 30) || '暂无日志', buttons: ['关闭'],
+    });
+    return { ok: true };
   });
 }
 
 
 app.whenReady().then(async () => {
   if (!gotLock) return;
-  installProcessHandlers();
-  initLogger();
-  config = loadConfig();
+  try {
+    localStorage.initialize();
+    initLogger();
+    installProcessHandlers();
+    config = loadConfig();
+    await store.initStore({ encryptionKey: localStorage.keyFor('sqlite') });
+    require('../privacy/screenshotFiles').migrate();
+    fs.rmSync(path.join(app.getPath('userData'), 'icon-cache'), { recursive: true, force: true });
+  } catch (err) {
+    dialog.showErrorBox('无法打开 MindTrace 本机数据', err.message);
+    app.exit(1);
+    return;
+  }
   if (config.demoMode) { /* will seed after store init */ }
   if (process.argv.includes('--screenshot-tour')) {
     config.onboardingCompleted = false;
@@ -1140,7 +1159,6 @@ app.whenReady().then(async () => {
     config.api.token = crypto.randomUUID().replace(/-/g, '').slice(0, 24);
     saveConfig(config);
   }
-  await store.initStore();
   require('./devShot').seed(store);
   pro.init({ getConfig: () => config });
   try { v23.schema.migrate(); } catch (e) { appendLog('ERROR', 'v23-migrate', e); }
@@ -1215,6 +1233,7 @@ try {
     dialog: __electron.dialog,
     shell: __electron.shell,
     ipcMain: __electron.ipcMain,
+    getConfig: () => config || { privacy: { localOnly: true } },
     owner: 'gatesenman',
     repo: "mindtrace",
     productName: __pkg.productName || __pkg.name || "mindtrace",

@@ -145,7 +145,7 @@ async function initStore(opts = {}) {
   ensureObjects();
   initFts();
   dirty = true;
-  persist(true);
+  persist(true, { strict: !!opts.encryptionKey });
   return db;
 }
 
@@ -196,7 +196,7 @@ let forceTimer = null;
 const PERSIST_DEBOUNCE_MS = 4000;
 const PERSIST_MAX_WAIT_MS = 20000;
 
-function persist(force = false) {
+function persist(force = false, { strict = false } = {}) {
   if (!db || !dbPath) return;
   if (!dirty && !force) return;
   try {
@@ -206,6 +206,7 @@ function persist(force = false) {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     if (forceTimer) { clearTimeout(forceTimer); forceTimer = null; }
   } catch (e) {
+    if (strict) throw e;
     console.error('persist', e.message);
   }
 }

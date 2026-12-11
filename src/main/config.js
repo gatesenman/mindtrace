@@ -1,6 +1,7 @@
 const { app } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const localStorage = require('../privacy/localStorage');
 
 const DEFAULTS = {
   authorized: false,
@@ -48,7 +49,8 @@ const DEFAULTS = {
     chatMaxMessages: 500,
     rules: [],
     sensitiveDetection: true,
-    localOnly: false
+    localOnly: true,
+    allowCloudVision: false,
   },
   watchFolders: [],
   ai: {
@@ -86,27 +88,34 @@ function getConfigPath() {
 }
 
 function loadConfig() {
-  try {
-    const p = getConfigPath();
-    if (fs.existsSync(p)) {
-      const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
-      const cfg = deepMerge(JSON.parse(JSON.stringify(DEFAULTS)), raw);
-      // 2.3.1：deepseek-chat / deepseek-reasoner 已于 2026-07 下线 → 迁移到 deepseek-flash
-      if (cfg.ai && /deepseek\.com/.test(cfg.ai.baseUrl || '') && /^deepseek-(chat|reasoner)$/.test(String(cfg.ai.model || '').trim())) cfg.ai.model = 'deepseek-flash';
-      if (cfg.ai && typeof cfg.ai.model === 'string') cfg.ai.model = cfg.ai.model.trim();
-      if (cfg.ai && typeof cfg.ai.visionModel === 'string') cfg.ai.visionModel = cfg.ai.visionModel.trim();
-      return cfg;
+  const p = getConfigPath();
+  if (fs.existsSync(p)) {
+    localStorage.initialize();
+    const contents = fs.readFileSync(p);
+    const encrypted = localStorage.isSealed(contents);
+    let raw;
+    try {
+      raw = JSON.parse((encrypted ? localStorage.unseal(contents, 'config') : contents).toString('utf8'));
+    } catch (_) { throw new Error('无法读取本机配置，请检查原账户和加密密钥'); }
+    const cfg = deepMerge(JSON.parse(JSON.stringify(DEFAULTS)), raw);
+    // 2.3.1：deepseek-chat / deepseek-reasoner 已于 2026-07 下线 → 迁移到 deepseek-flash
+    if (cfg.ai && /deepseek\.com/.test(cfg.ai.baseUrl || '') && /^deepseek-(chat|reasoner)$/.test(String(cfg.ai.model || '').trim())) cfg.ai.model = 'deepseek-flash';
+    if (cfg.ai && typeof cfg.ai.model === 'string') cfg.ai.model = cfg.ai.model.trim();
+    if (cfg.ai && typeof cfg.ai.visionModel === 'string') cfg.ai.visionModel = cfg.ai.visionModel.trim();
+    if (!encrypted) {
+      cfg.privacy.localOnly = true;
+      cfg.privacy.allowCloudVision = false;
+      saveConfig(cfg);
     }
-  } catch (e) {
-    console.error('loadConfig', e);
+    return cfg;
   }
   return JSON.parse(JSON.stringify(DEFAULTS));
 }
 
 function saveConfig(cfg) {
-  const p = getConfigPath();
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(cfg, null, 2), 'utf8');
+  localStorage.initialize();
+  const contents = localStorage.seal(Buffer.from(JSON.stringify(cfg, null, 2)), 'config');
+  localStorage.atomicWrite(getConfigPath(), contents);
 }
 
 function deepMerge(a, b) {

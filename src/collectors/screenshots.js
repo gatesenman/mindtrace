@@ -1,13 +1,13 @@
 const fs = require('fs');
 const path = require('path');
-const { app } = require('electron');
+const screenshotFiles = require('../privacy/screenshotFiles');
 const store = require('../main/store');
 const windowTracker = require('./windowTracker');
 const prompts = require('../ai/prompts');
 const { visionDescribe, parseJsonLoose } = require('../ai/client');
 const status = require('../main/collectorStatus');
 const { sampleHash, similar } = require('../worker/phash');
-const { redactText } = require('../privacy/redact');
+const { redactText, shouldDropCapture } = require('../privacy/redact');
 const winocr = require('../ocr/winocr');
 const tdedup = require('../ocr/textdedup');
 const gate = require('../net/gate');
@@ -22,7 +22,8 @@ let lastPhash = null;
 let bus = null;
 
 function shotDir() {
-  const dir = path.join(app.getPath('userData'), 'screenshots');
+  const dir = screenshotFiles.directory();
+  screenshotFiles.assertDirectory(dir);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -68,15 +69,21 @@ function canUseVision(cfg) {
 }
 
 /** 2.4：本地 OCR 优先（Windows.Media.Ocr），文本级去重；只有本地拿不到文字时才考虑云端识图 */
-async function localOcr(cfg, id, file, phash, appName, title) {
+async function localOcr(cfg, id, png, phash, appName, title) {
   if (cfg.privacy?.ocrEngine === 'off') return null;
   if (!winocr.supported()) {
     status.ok('screenshots', '本地 OCR 仅 Windows 可用 · 已跳过识字（截图文件仍保存）');
     return null;
   }
-  const r = await winocr.recognize(file, { key: phash });
+  const r = await winocr.recognize(png, { key: phash });
+  cfg = getConfig();
+  if (!captureAllowed(cfg)) return null;
   try { const dg = require('../content/diag'); if (r.ok && r.text) dg.inc('ocrOk'); else { dg.inc('ocrFail'); if (!r.ok) dg.err('ocr', r.error); } } catch (_) {}
   if (!r.ok) { status.ok('screenshots', '本地 OCR 不可用：' + String(r.error).slice(0, 40)); return null; }
+  if (shouldDropCapture({ app_name: appName, window_title: title, content: r.text }, cfg).drop) {
+    status.ok('screenshots', '本地 OCR 检测到敏感内容，已跳过识别结果');
+    return { sensitive: true };
+  }
   if (!r.text || r.text.replace(/\s/g, '').length < 12) return { empty: true };
   const sim = lastOcr.app === appName ? tdedup.similarity(r.text, lastOcr.text) : 0;
   const newLines = lastOcr.app === appName ? tdedup.delta(lastOcr.lines, r.lines) : r.lines;
@@ -95,15 +102,20 @@ async function localOcr(cfg, id, file, phash, appName, title) {
 
 async function describeShot(cfg, id, file, phash, appName, title) {
   try {
-    const loc = await localOcr(cfg, id, file, phash, appName, title).catch(() => null);
-    if (loc && loc.ok && !cfg.ai?.visionAfterOcr) return loc;
+    const png = screenshotFiles.read(file);
+    const loc = await localOcr(cfg, id, png, phash, appName, title).catch(() => null);
+    cfg = getConfig();
+    if (!captureAllowed(cfg) || loc?.sensitive || (loc?.ok && !cfg.ai?.visionAfterOcr)) return loc;
     if (!canUseVision(cfg)) return loc;
     const model = cfg.ai.visionModel || cfg.ai.model;
-    const { content } = await visionDescribe(cfg, file, prompts.visionScreenshot, {
+    const { content } = await visionDescribe(cfg, png, prompts.visionScreenshot, {
       model,
       max_tokens: 600
     });
     const parsed = parseJsonLoose(content);
+    cfg = getConfig();
+    if (!captureAllowed(cfg) || parsed?.sensitive ||
+        shouldDropCapture({ app_name: appName, window_title: title, content }, cfg).drop) return loc;
     let description = content;
     let ocr = null;
     if (parsed) {
@@ -115,7 +127,6 @@ async function describeShot(cfg, id, file, phash, appName, title) {
       ].filter(Boolean);
       description = parts.join(' · ') || content;
       ocr = Array.isArray(parsed.key_text) ? parsed.key_text.join('\n') : null;
-      if (parsed.sensitive) description += ' · [含敏感，已省略细节]';
     }
     if (cfg.privacy?.autoRedact !== false) {
       description = redactText(description || '');
@@ -128,13 +139,32 @@ async function describeShot(cfg, id, file, phash, appName, title) {
   }
 }
 
-function enqueueVision(cfg, id, file, phash, appName, title) {
-  visionQueue = visionQueue.then(() => describeShot(cfg, id, file, phash, appName, title)).catch(() => {});
+function captureAllowed(cfg) {
+  return cfg.authorized && !cfg.privacy?.paused && cfg.collectors?.screenshots;
+}
+
+function allowedForeground(cfg, current) {
+  if (!/^[1-9]\d*$/.test(current?.wid || '') || !shouldCaptureForApp(cfg, current)) return false;
+  const { app, process, title } = current;
+  const privacy = cfg.privacy || {};
+  const deny = [...(privacy.blacklistApps || []), ...(privacy.blacklistKeywords || [])];
+  const name = `${app || ''} ${process || ''} ${title || ''}`.toLowerCase();
+  if (!title?.trim() || deny.some((value) => value && name.includes(String(value).toLowerCase()))) return false;
+  const { evaluatePolicy } = require('../pro');
+  const row = { app_name: app, process_name: process, window_title: title };
+  return evaluatePolicy(row, cfg).mode === 'full' && !shouldDropCapture(row, cfg).drop;
+}
+
+function enqueueVision(id, file, phash, appName, title) {
+  visionQueue = visionQueue.then(() => {
+    const cfg = getConfig();
+    if (captureAllowed(cfg)) return describeShot(cfg, id, file, phash, appName, title);
+  }).catch(() => {});
 }
 
 async function capture(force = false) {
   const cfg = getConfig();
-  if (!cfg.authorized || cfg.privacy?.paused || !cfg.collectors?.screenshots) {
+  if (!captureAllowed(cfg)) {
     if (!cfg.collectors?.screenshots) status.disabled('screenshots');
     return null;
   }
@@ -145,15 +175,21 @@ async function capture(force = false) {
     const idleLimit = cfg.privacy?.idleThresholdSec || 300;
     if (!force && idle >= idleLimit) return null;
 
-    const cur = windowTracker.getCurrent();
-    if (!force && !shouldCaptureForApp(cfg, cur)) return null;
+    const cur = await windowTracker.getForeground();
+    if (!allowedForeground(cfg, cur)) return null;
 
     const sources = await desktopCapturer.getSources({
-      types: ['screen'],
+      types: ['window'],
       thumbnailSize: { width: 1280, height: 720 }
     });
-    if (!sources.length) return null;
-    const source = sources[0];
+    const matches = sources.filter((source) => source.id.startsWith(`window:${cur.wid}:`) && source.name.trim() === cur.title.trim());
+    if (matches.length !== 1) return null;
+    const foreground = await windowTracker.getForeground();
+    const currentConfig = getConfig();
+    if (!captureAllowed(currentConfig) || !allowedForeground(currentConfig, foreground) ||
+        foreground.wid !== cur.wid || foreground.process !== cur.process || foreground.title !== cur.title) return null;
+    const source = matches[0];
+    if (source.thumbnail.isEmpty()) return null;
     const png = source.thumbnail.toPNG();
     const phash = sampleHash(png);
     if (!force && similar(phash, lastPhash)) {
@@ -163,7 +199,7 @@ async function capture(force = false) {
     lastPhash = phash;
     const now = Date.now();
     const file = path.join(shotDir(), `shot-${now}.png`);
-    fs.writeFileSync(file, png);
+    screenshotFiles.write(file, png);
     const id = store.insertScreenshot({
       taken_at: now,
       file_path: file,
@@ -181,7 +217,7 @@ async function capture(force = false) {
       meta: { screenshotId: id, visionPending: true, phash }
     });
     // 2.4：本地 OCR（Windows.Media.Ocr）优先，云端识图仅兜底
-    enqueueVision(cfg, id, file, phash, cur?.app || '', cur?.title || '');
+    enqueueVision(id, file, phash, cur?.app || '', cur?.title || '');
     status.ok('screenshots', '已截屏');
     return { id, file };
   } catch (e) {
