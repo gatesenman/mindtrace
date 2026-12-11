@@ -1,6 +1,7 @@
 // 时间线体验（2.3.3）：应用图标 / 网站图标缓存、打开链接/路径、忽略来源、加入知识库、详情面板、AI 摘要
 const path = require('path'), fs = require('fs'), crypto = require('crypto');
 const { app, ipcMain, shell } = require('electron');
+const collection = require('../privacy/collectionSession');
 
 function register({ store, getConfig, setConfig, v23 }) {
   const mem = new Map();
@@ -16,18 +17,19 @@ function register({ store, getConfig, setConfig, v23 }) {
     } catch (_) {}
     mem.set(k, v); return v;
   }
-  async function favicon(url) {
+  async function favicon(url, session) {
     let host; try { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) return ''; host = u.host; } catch (_) { return ''; }
     const cfg = getConfig();
     const k = 'fav-' + key(host);
     if (mem.has(k)) return mem.get(k);
     const gate = require('../net/gate');
     let v = '';
-    if (gate.check(`https://${host}/`, cfg, 'favicon').ok) {
+    if (session.active() && gate.check(`https://${host}/`, cfg, 'favicon').ok) {
       try {
-        const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 3000);
-        const r = await gate.gatedFetch(`https://${host}/favicon.ico`, { signal: ctl.signal, redirect: 'error' }, { cfg, purpose: 'favicon' }); clearTimeout(tm);
+        const signal = AbortSignal.any([session.signal, AbortSignal.timeout(3000)]);
+        const r = await gate.gatedFetch(`https://${host}/favicon.ico`, { signal, redirect: 'error' }, { cfg, purpose: 'favicon' });
         const buf = r.ok ? Buffer.from(await r.arrayBuffer()) : null;
+        if (!session.active()) return '';
         const ok = buf && buf.length > 64 && buf.length < 200000;
         const { nativeImage } = require('electron');
         const img = ok ? nativeImage.createFromBuffer(buf) : null;
@@ -40,6 +42,7 @@ function register({ store, getConfig, setConfig, v23 }) {
   }
   // 批量取图标：[{k, exe?, process?, url?}] → {k: dataUrl}
   ipcMain.handle('tl-icons', async (_e, list = []) => {
+    const session = collection.begin(getConfig);
     const out = {};
     for (const it of list.slice(0, 80)) {
       try {
@@ -48,7 +51,12 @@ function register({ store, getConfig, setConfig, v23 }) {
           const r = store.get(`SELECT meta FROM activities WHERE process_name=? AND meta LIKE '%"exe"%' ORDER BY started_at DESC LIMIT 1`, [it.process]);
           try { exe = r && JSON.parse(r.meta).exe; } catch (_) {}
         }
-        out[it.k] = it.url ? await favicon(it.url) : (exe ? await exeIcon(exe) : '');
+        if (it.url) {
+          if (session.active()) {
+            const icon = await favicon(it.url, session);
+            if (session.active()) out[it.k] = icon;
+          }
+        } else out[it.k] = exe ? await exeIcon(exe) : '';
       } catch (_) { out[it.k] = ''; }
     }
     return out;
@@ -83,17 +91,19 @@ function register({ store, getConfig, setConfig, v23 }) {
   // AI 摘要（可选）：一次请求多块，结果缓存在 kv
   ipcMain.handle('tl-ai-summary', async (_e, blocks = []) => {
     const cfg = getConfig(); const U = require('../common/util');
+    const session = collection.begin(getConfig);
     const out = {}; const need = [];
     for (const b of blocks.slice(0, 30)) { const c = U.kvGet('tlsum2:' + b.id, null); if (c) out[b.id] = c; else need.push(b); }
-    if (!need.length || !cfg.ai?.apiKey || cfg.ai?.autoSummarize === false) return out;
+    if (!session.active() || !need.length || !cfg.ai?.apiKey || cfg.ai?.autoSummarize === false) return out;
     try {
       if (!v23.budget.allow('extract', cfg, 1500)) return out;
       const { chatCompletion, parseJsonLoose } = require('../ai/client');
       const prompt = '为每个活动块写一句不超过 28 字的中文动作摘要，必须点出具体文档/页面/会话名（如“在 Word 修改《Q3 预算说明》”），可参考 snippet 内容说明在做什么，只用给出的信息，不要编造。输出 JSON 对象 {id: 摘要}。\n' + JSON.stringify(need.map(b => ({ id: b.id, app: b.app, type: b.type, minutes: b.minutes, titles: (b.titles || []).slice(0, 6), docs: (b.docs || []).slice(0, 6), snippet: String(b.snippet || '').slice(0, 140) })));
-      const r = await chatCompletion(cfg, [{ role: 'user', content: prompt }], { max_tokens: 800, temperature: 0.2, purpose: 'timeline' });
+      const r = await chatCompletion(cfg, [{ role: 'user', content: prompt }], { max_tokens: 800, temperature: 0.2, purpose: 'timeline', signal: session.signal });
+      if (!session.active()) return out;
       const j = parseJsonLoose(r.content) || {};
       for (const b of need) if (typeof j[b.id] === 'string' && j[b.id].trim()) { out[b.id] = j[b.id].trim().slice(0, 40); U.kvSet('tlsum2:' + b.id, out[b.id]); }
-    } catch (e) { console.error('[tl-ai-summary]', e.message); }
+    } catch (e) { if (!session.signal.aborted) console.error('[tl-ai-summary]', e.message); }
     return out;
   });
 }

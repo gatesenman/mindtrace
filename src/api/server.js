@@ -1,6 +1,8 @@
 const http = require('http');
 const store = require('../main/store');
 const summarizer = require('../ai/summarizer');
+const collection = require('../privacy/collectionSession');
+const { tokenMatches, requestUrl } = require('./localRequest');
 
 let server = null;
 let getConfig = () => ({});
@@ -9,8 +11,7 @@ function json(res, code, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(code, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+    'Cache-Control': 'no-store'
   });
   res.end(body);
 }
@@ -27,42 +28,31 @@ function readBody(req) {
   });
 }
 
-function authOk(req, cfg) {
-  const token = cfg.api?.token;
-  if (!token) return true;
-  const h = req.headers['authorization'] || '';
-  return h === `Bearer ${token}` || h === token;
-}
-
 function start(opts = {}) {
   getConfig = opts.getConfig || getConfig;
   stop();
   const cfg = getConfig();
-  if (!cfg.api?.enabled) return;
+  if (!cfg.api?.enabled || !cfg.api.token) return;
   const port = cfg.api.port || 17321;
 
   server = http.createServer(async (req, res) => {
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-      });
-      return res.end();
-    }
+    const url = requestUrl(req, port);
+    if (!url) return json(res, 403, { error: 'local clients only' });
     const cfgNow = getConfig();
-    if (req.method === 'GET' && req.url.startsWith('/calendar/feed.ics')) {
-      const u = new URL(req.url, 'http://127.0.0.1');
-      const tok = cfgNow.calendar?.feedToken;
-      if (!tok || u.searchParams.get('token') !== tok) { res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('unauthorized'); }
-      const ics = require('../calendar').exportIcs({ includeProposed: false });
-      res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-cache' });
-      return res.end(ics);
-    }
-    if (!authOk(req, cfgNow)) return json(res, 401, { error: 'unauthorized' });
+    const feed = req.method === 'GET' && url.pathname === '/calendar/feed.ics';
+    const token = feed ? cfgNow.calendar?.feedBearerToken : cfgNow.api?.token;
+    if (!tokenMatches(req.headers.authorization, token)) return json(res, 401, { error: 'unauthorized' });
 
-    const url = new URL(req.url, `http://127.0.0.1:${port}`);
+    const session = collection.begin(getConfig);
+    const active = () => getConfig().api?.enabled && session.active();
+    const inactive = () => json(res, 403, { error: 'collection inactive' });
+    if (!active()) return inactive();
     try {
+      if (feed) {
+        const ics = require('../calendar').exportIcs({ includeProposed: false });
+        res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(ics);
+      }
       if (req.method === 'GET' && url.pathname === '/health') {
         const pkg = require('../../package.json');
         return json(res, 200, { ok: true, name: 'MindTrace', version: pkg.version || '2.0.0' });
@@ -88,8 +78,10 @@ function start(opts = {}) {
       }
       if (req.method === 'POST' && url.pathname === '/ask') {
         const body = await readBody(req);
+        if (!active()) return inactive();
         if (!body.question) return json(res, 400, { error: 'question required' });
-        const result = await summarizer.askHistory(cfgNow, body.question);
+        const result = await summarizer.askHistory(cfgNow, body.question, session);
+        if (!active()) return inactive();
         if (typeof result === 'string') return json(res, 200, { answer: result, citations: [] });
         return json(res, 200, { answer: result.answer, citations: result.citations || [] });
       }
@@ -103,16 +95,21 @@ function start(opts = {}) {
       }
       if (req.method === 'POST' && url.pathname === '/summarize') {
         const body = await readBody(req);
-        const journal = await summarizer.buildDailyJournal(cfgNow, body.day);
+        if (!active()) return inactive();
+        const journal = await summarizer.buildDailyJournal(cfgNow, body.day, session);
+        if (!active()) return inactive();
         return json(res, 200, { ok: true, journal });
       }
       if (req.method === 'POST' && url.pathname === '/extract-cards') {
         const body = await readBody(req);
-        const ids = await summarizer.extractCardsFromRecent(cfgNow, body.hours || 12);
+        if (!active()) return inactive();
+        const ids = await summarizer.extractCardsFromRecent(cfgNow, body.hours || 12, session);
+        if (!active()) return inactive();
         return json(res, 200, { ok: true, ids });
       }
       if (req.method === 'POST' && url.pathname === '/cluster-topics') {
-        const ids = await summarizer.clusterTopics(cfgNow);
+        const ids = await summarizer.clusterTopics(cfgNow, session);
+        if (!active()) return inactive();
         return json(res, 200, { ok: true, ids });
       }
       if (req.method === 'GET' && url.pathname === '/mcp/tools') {
@@ -127,10 +124,12 @@ function start(opts = {}) {
       }
       json(res, 404, { error: 'not found' });
     } catch (e) {
+      if (!active()) return inactive();
       json(res, 500, { error: e.message });
     }
   });
 
+  server.on('error', e => console.error('API server', e.message));
   server.listen(port, '127.0.0.1', () => {
     console.log(`MindTrace API http://127.0.0.1:${port}`);
   });

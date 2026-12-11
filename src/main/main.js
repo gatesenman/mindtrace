@@ -421,9 +421,7 @@ function notifyReportReady(report, kind = 'daily') {
   try {
     const { showToast } = require('../core/notify');
     const isEmpty = report?.status === 'NO_DATA';
-    const title = kind === 'weekly'
-      ? (report?.title || '本周周报已生成')
-      : (report?.title || '今日日报已生成');
+    const title = kind === 'weekly' ? '本周周报已生成' : '今日日报已生成';
     const body = isEmpty
       ? (kind === 'weekly' ? '本周暂无活动记录' : '今日暂无活动记录')
       : '已写入报告 · 点击查看';
@@ -752,7 +750,7 @@ async function runPipeline(trigger = 'manual') {
 function showReminder(n) {
   try {
     if (Notification.isSupported()) {
-      const notif = new Notification({ title: n.title, body: n.body + '（点击打开日历）', silent: false });
+      const notif = new Notification({ title: '知迹日程提醒', body: '点击打开日历查看详情', silent: false });
       notif.on('click', () => { mainWindow?.show(); mainWindow?.webContents.send('open-view', { view: 'calendar', id: n.id }); });
       notif.show();
     }
@@ -815,8 +813,12 @@ function registerV23Ipc() {
   });
   h('v23-calendar-feed', () => {
     config.calendar = config.calendar || {};
-    if (!config.calendar.feedToken) { config.calendar.feedToken = crypto.randomUUID().replace(/-/g, ''); saveConfig(config); }
-    return { url: `http://127.0.0.1:${config.api?.port || 17321}/calendar/feed.ics?token=${config.calendar.feedToken}`, apiEnabled: !!config.api?.enabled };
+    if (!config.calendar.feedBearerToken) {
+      config.calendar.feedBearerToken = crypto.randomUUID().replace(/-/g, '');
+      delete config.calendar.feedToken;
+      saveConfig(config);
+    }
+    return { url: `http://127.0.0.1:${config.api?.port || 17321}/calendar/feed.ics`, token: config.calendar.feedBearerToken, apiEnabled: !!config.api?.enabled };
   });
   // 待处理
   h('v23-inbox', () => v23.inbox.list().map(i => ({ ...i, demo: v23.demo.isDemo({ memory: 'memories', calendar: 'calendar_events', calendar_change: 'calendar_events', merge: 'merge_suggestions', conflict: 'claims' }[i.type], i.id) || (i.type === 'conflict' && v23.demo.isDemo('claims', i.id)) })));
@@ -855,7 +857,8 @@ function registerIpc() {
   ipcMain.handle('get-state', () => ({
     config: {
       ...config,
-      ai: { ...config.ai, apiKey: config.ai.apiKey ? '••••' + config.ai.apiKey.slice(-4) : '' }
+      ai: { ...config.ai, apiKey: config.ai.apiKey ? '••••' + config.ai.apiKey.slice(-4) : '' },
+      calendar: { ...config.calendar, feedToken: undefined, feedBearerToken: undefined }
     },
     configRawKeySet: !!config.ai.apiKey,
     platform: process.platform,
@@ -1188,7 +1191,7 @@ app.whenReady().then(async () => {
   v23.pipeline.setConfigGetter(() => config);
   v23.memory.setThreshold(config.wiki?.memoryMinConfidence ?? 0.7);
   v23.calendar.setNotifier(showReminder);
-  setInterval(() => { try { const ids = v23.calendar.tick(); if (ids.length) store.persist(); } catch (e) { console.error('reminder', e.message); } }, 60 * 1000);
+  setInterval(() => { try { const ids = v23.calendar.tick(Date.now(), collection.begin(getConfig)); if (ids.length) store.persist(); } catch (e) { console.error('reminder', e.message); } }, 60 * 1000);
   setInterval(() => runPipeline('timer'), Math.max(5, config.v23?.pipelineIntervalMin || 10) * 60 * 1000);
   setTimeout(() => runPipeline('boot'), 30 * 1000);
   store.setInsertPolicy(row => pro.applyPolicy(row));

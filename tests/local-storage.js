@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
-const { app } = require('electron');
+const { app, ipcMain } = require('electron');
 const db = require('../src/main/db');
 const storage = require('../src/privacy/localStorage');
 const { loadConfig } = require('../src/main/config');
@@ -64,6 +64,7 @@ function testFiles(dir) {
   const config = path.join(dir, 'config.json');
   assert.equal(loadConfig().privacy.localOnly, true);
   assert.equal(loadConfig().authorized, false);
+  assert.equal(loadConfig().api.enabled, false);
   fs.writeFileSync(config, JSON.stringify({ ai: { apiKey: 'local-config-fixture' }, privacy: { localOnly: false } }));
   assert.equal(loadConfig().ai.apiKey, 'local-config-fixture');
   assert.equal(loadConfig().privacy.localOnly, true);
@@ -438,6 +439,57 @@ async function testAutomaticProcessing(dir) {
   console.log('PASS automatic extraction, summary and rollup cancellation; manual processing still works');
 }
 
+async function testTimelinePrivacy(dir) {
+  fs.mkdirSync(dir);
+  app.setPath('userData', dir);
+  storage.initialize();
+  await store.initStore({ encryptionKey: storage.keyFor('sqlite') });
+  const schema = require('../src/core/schema');
+  schema.reset();
+  schema.migrate();
+  const cfg = { authorized: false, privacy: { paused: false }, ai: { apiKey: 'fixture', baseUrl: 'https://models.example.test/v1', model: 'fixture' } };
+  const handlers = new Map();
+  const originalHandle = ipcMain.handle;
+  const originalFetch = globalThis.fetch;
+  try {
+    ipcMain.handle = (name, handler) => handlers.set(name, handler);
+    require('../src/main/timelineIpc').register({ store, getConfig: () => cfg, v23: { budget: { allow: () => true } } });
+    const icons = () => handlers.get('tl-icons')(null, [{ k: 'a', url: 'https://website.example.test/page' }, { k: 'b', url: 'https://other.example.test/page' }]);
+    const summary = () => handlers.get('tl-ai-summary')(null, [{ id: 'test', app: 'fixture', snippet: '未完成的摘要' }]);
+    const inflight = [];
+    globalThis.fetch = (url, { signal }) => new Promise(resolve => inflight.push({ url, signal, resolve }));
+    const assertInactive = async () => {
+      assert.deepEqual(await icons(), {});
+      assert.deepEqual(await summary(), {});
+      assert.equal(inflight.length, 0);
+    };
+    await assertInactive();
+    cfg.authorized = true;
+    cfg.privacy.paused = true;
+    await assertInactive();
+
+    cfg.privacy.paused = false;
+    const pending = [icons(), summary()];
+    assert.equal(inflight.length, 2);
+    cfg.privacy.paused = true;
+    collection.invalidate();
+    cfg.privacy.paused = false;
+    for (const req of inflight) {
+      assert.ok(req.signal.aborted, req.url);
+      req.resolve({ ok: true, arrayBuffer: async () => PNG,
+        json: async () => ({ choices: [{ message: { content: '{"test":"过期摘要"}' } }] }) });
+    }
+    assert.deepEqual(await Promise.all(pending), [{}, {}]);
+    assert.equal(inflight.length, 2, 'a stale batch cannot request the second icon after resume');
+    assert.equal(require('../src/common/util').kvGet('tlsum2:test', null), null);
+  } finally {
+    ipcMain.handle = originalHandle;
+    globalThis.fetch = originalFetch;
+    store.closeStore();
+  }
+  console.log('PASS timeline automation skips inactive collection and discards in-flight enrichment');
+}
+
 app.whenReady().then(async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mindtrace-local-storage-'));
   let exitCode = 0;
@@ -448,6 +500,7 @@ app.whenReady().then(async () => {
     await testCollectors(path.join(root, 'collectors'));
     await testInterruptedCollection(path.join(root, 'interrupted'));
     await testAutomaticProcessing(path.join(root, 'automatic-processing'));
+    await testTimelinePrivacy(path.join(root, 'timeline-privacy'));
   } catch (err) {
     console.error(err);
     exitCode = 1;

@@ -114,7 +114,8 @@ async function extractCardsFromRecent(cfg, hours = 6, { signal } = {}) {
   return ids;
 }
 
-async function askHistory(cfg, question) {
+async function askHistory(cfg, question, { signal } = {}) {
+  signal?.throwIfAborted();
   const q = question.trim();
   const acts = store.searchActivities({ q, limit: 40 });
   const cards = store.all(
@@ -162,7 +163,8 @@ async function askHistory(cfg, question) {
   const { content } = await chatCompletion(cfg, [
     { role: 'system', content: prompts.systemKnowledge },
     { role: 'user', content: prompts.chatWithHistory(q, context) }
-  ], { max_tokens: 2500 });
+  ], { max_tokens: 2500, signal });
+  signal?.throwIfAborted();
 
   let answer = content;
   let used = [];
@@ -185,7 +187,8 @@ async function askHistory(cfg, question) {
   return { answer, citations: used };
 }
 
-async function clusterTopics(cfg) {
+async function clusterTopics(cfg, { signal } = {}) {
+  signal?.throwIfAborted();
   const cards = store.all(`SELECT id, title, kind, summary, tags FROM knowledge_cards ORDER BY updated_at DESC LIMIT 80`);
   const acts = require('../core/noise').filter(store.all(`SELECT app_name, process_name, window_title, type, content, started_at, ended_at, duration_ms FROM activities ORDER BY started_at DESC LIMIT 240`)).slice(0, 80);
   if (!cards.length && !acts.length) return [];
@@ -193,7 +196,8 @@ async function clusterTopics(cfg) {
   const { content } = await chatCompletion(cfg, [
     { role: 'system', content: prompts.systemKnowledge },
     { role: 'user', content: prompts.clusterTopics(payload) }
-  ], { max_tokens: 2000 });
+  ], { max_tokens: 2000, signal });
+  signal?.throwIfAborted();
   const parsed = parseJsonLoose(content) || [];
   const list = Array.isArray(parsed) ? parsed : [];
   const ids = [];

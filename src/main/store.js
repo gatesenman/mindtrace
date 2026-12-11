@@ -737,9 +737,10 @@ function listWiki(kind) {
   return all(`SELECT * FROM wiki_pages ORDER BY updated_at DESC LIMIT 300`);
 }
 
-function listMemories(kind) {
-  if (kind) return all(`SELECT * FROM memories WHERE kind=? AND status='active' ORDER BY updated_at DESC LIMIT 200`, [kind]);
-  return all(`SELECT * FROM memories WHERE status='active' ORDER BY updated_at DESC LIMIT 300`);
+function listMemories(kind, { excludePrivate = false } = {}) {
+  const privacy = excludePrivate ? "AND IFNULL(sensitivity,'normal')<>'private'" : '';
+  if (kind) return all(`SELECT * FROM memories WHERE kind=? AND status='active' ${privacy} ORDER BY updated_at DESC LIMIT 200`, [kind]);
+  return all(`SELECT * FROM memories WHERE status='active' ${privacy} ORDER BY updated_at DESC LIMIT 300`);
 }
 
 function insertActivityBatch(events) {

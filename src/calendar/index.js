@@ -141,7 +141,8 @@ function dueReminders(now = Date.now()) {
     return leads.some(m => e.start_at - m * 60000 <= now);
   });
 }
-function tick(now = Date.now()) {
+function tick(now = Date.now(), session) {
+  if (session && !session.active()) return [];
   const due = dueReminders(now);
   for (const e of due) {
     store.run(`UPDATE calendar_events SET reminded_at=?, snooze_until=NULL WHERE id=?`, [now, e.id]);
