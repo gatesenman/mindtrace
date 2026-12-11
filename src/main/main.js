@@ -348,9 +348,11 @@ function buildTray() {
   } catch (_) {}
   const update = () => {
     const paused = !!config.privacy?.paused;
+    const authorized = !!config.authorized;
     const menu = Menu.buildFromTemplate([
       { label: '打开知迹', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
-      { label: paused ? '继续采集' : '暂停采集', click: () => setPaused(!paused) },
+      authorized ? { label: paused ? '继续采集' : '暂停采集', click: () => setPaused(!paused) } :
+        { label: '去授权采集', click: () => { mainWindow?.show(); mainWindow?.focus(); mainWindow?.webContents.send('open-view', { view: 'collect' }); } },
       { type: 'separator' },
       { label: '立即截图', click: () => screenshots.capture(true) },
       { label: '生成今日日报', click: () => summarizer.buildDailyJournal(config).catch(console.error) },
@@ -358,7 +360,7 @@ function buildTray() {
       { label: '退出', click: () => { app.isQuitting = true; app.quit(); } }
     ]);
     tray.setContextMenu(menu);
-    tray.setToolTip(paused ? '知迹 MindTrace（已暂停）' : '知迹 MindTrace');
+    tray.setToolTip(!authorized ? '知迹 MindTrace（未授权采集）' : (paused ? '知迹 MindTrace（已暂停）' : '知迹 MindTrace'));
   };
   tray.on('click', () => { mainWindow?.show(); mainWindow?.focus(); });
   update();
@@ -914,15 +916,18 @@ function registerIpc() {
   });
 
   ipcMain.handle('authorize', (_e, ok, collectorsPatch) => {
+    const collectors = ok && collectorsPatch && typeof collectorsPatch === 'object'
+      ? { ...config.collectors, ...collectorsPatch } : config.collectors;
+    if (ok && !Object.values(collectors || {}).some(Boolean)) {
+      return { ok: false, error: '请先开启至少一个采集项' };
+    }
     if (config.authorized !== !!ok && (config.authorized || config.privacy.captureSince)) {
       config.privacy.captureSince = Date.now();
     }
     config.authorized = !!ok;
     config.onboardingCompleted = !!ok;
     config.authorizedAt = ok ? new Date().toISOString() : null;
-    if (ok && collectorsPatch && typeof collectorsPatch === 'object') {
-      config.collectors = { ...config.collectors, ...collectorsPatch };
-    }
+    if (ok) config.collectors = collectors;
     saveConfig(config);
     if (ok) startCollectors();
     else stopCollectors();

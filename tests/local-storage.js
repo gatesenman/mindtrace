@@ -2,11 +2,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { randomBytes } = require('node:crypto');
 const { app, ipcMain } = require('electron');
 const db = require('../src/main/db');
 const storage = require('../src/privacy/localStorage');
-const { loadConfig, saveConfig } = require('../src/main/config');
+const { DEFAULTS, loadConfig, saveConfig } = require('../src/main/config');
 const screenshots = require('../src/privacy/screenshotFiles');
 const logger = require('../src/main/logger');
 const store = require('../src/main/store');
@@ -500,10 +501,77 @@ async function testTimelinePrivacy(dir) {
   console.log('PASS timeline automation skips inactive collection and discards in-flight enrichment');
 }
 
+async function testOnboarding() {
+  const script = fs.readFileSync(path.join(__dirname, '../src/renderer/js/app.js'), 'utf8').split('(async function init()')[0];
+  for (const choice of ['skip2', 'next2-none', 'next2-window']) {
+    const config = structuredClone(DEFAULTS);
+    const elements = new Map();
+    const $ = id => {
+      if (!elements.has(id)) {
+        const classes = new Set();
+        elements.set(id, { dataset: {}, children: [], addEventListener() {}, classList: {
+          add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name),
+          toggle(name, on) { if (on) classes.add(name); else classes.delete(name); }
+        } });
+      }
+      return elements.get(id);
+    };
+    const authorization = [];
+    const viewed = [];
+    const mindtrace = {
+      getState: async () => ({ config }),
+      getPresets: async () => ({}),
+      onStatus() {},
+      setConfig: async patch => {
+        for (const [key, value] of Object.entries(patch)) {
+          config[key] = value && typeof value === 'object' ? { ...config[key], ...value } : value;
+        }
+      },
+      authorize: async ok => { authorization.push(ok); config.authorized = ok; return { ok: true }; }
+    };
+    const context = vm.createContext({
+      document: { getElementById: $, querySelectorAll: () => [], addEventListener() {} },
+      window: { mindtrace, addEventListener() {} },
+      viewed
+    });
+    vm.runInContext(script + '\nshowView = view => viewed.push(view); toast = () => {}; bind();', context);
+    for (const id of Object.keys(config.collectors)) {
+      $('ob-c-' + id).checked = choice === 'skip2' || (choice === 'next2-window' && id === 'window');
+    }
+    $('ob-start').checked = true;
+    $('ob-next1').onclick();
+    $(choice === 'skip2' ? 'ob-skip2' : 'ob-next2').onclick();
+    $('ob-skip3').onclick();
+    await $('ob-finish').onclick();
+    assert.equal(config.onboardingCompleted, true, choice);
+    assert.ok($('onboarding').classList.contains('hidden'), choice);
+    assert.equal(viewed.at(-1), 'dashboard', choice);
+    const optedIn = choice === 'next2-window';
+    assert.equal(config.authorized, optedIn, choice);
+    assert.deepEqual(authorization, optedIn ? [true] : [], choice);
+    assert.deepEqual(config.collectors, { ...DEFAULTS.collectors, window: optedIn }, choice);
+    if (!optedIn) {
+      assert.equal($('status-text').textContent, '未授权采集', choice);
+      assert.equal($('btn-authorize-collect').disabled, true, choice);
+      await $('btn-pause').onclick();
+      assert.equal(viewed.at(-1), 'collect', choice);
+      $('c-window').checked = true;
+      await $('btn-save-collect').onclick();
+      assert.equal(config.authorized, false, choice);
+      assert.equal($('btn-authorize-collect').disabled, false, choice);
+      await $('btn-authorize-collect').onclick();
+      assert.deepEqual(authorization, [true], choice);
+      assert.ok($('collect-authorization').classList.contains('hidden'), choice);
+    }
+  }
+  console.log('PASS onboarding completes without collection consent, with later explicit authorization available');
+}
+
 app.whenReady().then(async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mindtrace-local-storage-'));
   let exitCode = 0;
   try {
+    await testOnboarding();
     await testDb(path.join(root, 'default'), false);
     await testDb(path.join(root, 'sqljs'), true);
     testFiles(path.join(root, 'files'));
