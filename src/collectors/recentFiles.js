@@ -4,8 +4,10 @@ const os = require('os');
 const status = require('../main/collectorStatus');
 const { extractExcerpt } = require('./downloads');
 const { resolveLnk } = require('../common/lnk');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
+let initialTimer = null;
 let getConfig = () => ({});
 let bus = null;
 const seen = new Map();
@@ -21,6 +23,10 @@ function recentDir() {
 }
 
 async function scanWinRecent(opts = {}) {
+  const readConfig = opts.getConfig || getConfig;
+  const session = collection.begin(readConfig, opts.force ? null : 'files');
+  if (!session.active()) return;
+  const oldest = Math.max(Date.now() - (opts.maxAgeDays || 2) * 86400000, opts.force ? 0 : readConfig().privacy?.captureSince || 0);
   const dir = recentDir();
   if (!fs.existsSync(dir)) return;
   const files = fs.readdirSync(dir).filter(f => f.endsWith('.lnk')).slice(0, opts.maxAgeDays ? 300 : 40);
@@ -28,14 +34,13 @@ async function scanWinRecent(opts = {}) {
   for (const f of files) {
     const full = path.join(dir, f);
     let st; try { st = fs.statSync(full); } catch { continue; }
-    if (Date.now() - st.mtimeMs > (opts.maxAgeDays || 2) * 86400000) continue;
+    if (st.mtimeMs < oldest) continue;
     const name = f.replace(/\.lnk$/i, '');
     if (!DOC_EXT.test(name) && !/\./.test(name)) {
       // still record
     }
     const key = full + st.mtimeMs;
     if (seen.has(key)) continue;
-    seen.set(key, true);
     let target = full; let resolved = false; let resolveErr = null;
     const lr = resolveLnk(full);
     if (lr.ok && lr.target) { target = lr.target; resolved = true; }
@@ -48,6 +53,9 @@ async function scanWinRecent(opts = {}) {
         if (tst.size < 8 * 1024 * 1024) content = await extractExcerpt(target);
       } catch (_) {}
     }
+    if (!session.active()) break;
+    if (seen.has(key)) continue;
+    seen.set(key, true);
     (opts.sink || ((e) => bus?.push(e)))({
       type: 'file',
       ts_start: st.mtimeMs,
@@ -64,6 +72,9 @@ async function scanWinRecent(opts = {}) {
 }
 
 async function scanLinuxRecent() {
+  const session = collection.begin(getConfig, 'files');
+  if (!session.active()) return;
+  const oldest = getConfig().privacy?.captureSince || 0;
   const xbel = path.join(os.homedir(), '.local', 'share', 'recently-used.xbel');
   if (!fs.existsSync(xbel)) return;
   let xml; try { xml = fs.readFileSync(xbel, 'utf8'); } catch { return; }
@@ -75,13 +86,16 @@ async function scanLinuxRecent() {
   for (const p of paths) {
     if (!fs.existsSync(p)) continue;
     let st; try { st = fs.statSync(p); } catch { continue; }
+    if (st.mtimeMs < oldest) continue;
     const key = p + st.mtimeMs;
     if (seen.has(key)) continue;
-    seen.set(key, true);
     let content = null;
     if (DOC_EXT.test(p) && st.size < 8 * 1024 * 1024) {
       content = await extractExcerpt(p);
     }
+    if (!session.active()) return;
+    if (seen.has(key)) continue;
+    seen.set(key, true);
     bus?.push({
       type: 'file',
       ts_start: st.mtimeMs,
@@ -111,9 +125,13 @@ function start(opts = {}) {
   bus = opts.bus;
   stop();
   timer = setInterval(tick, opts.intervalMs || 60000);
-  setTimeout(tick, 7000);
+  initialTimer = setTimeout(tick, 7000);
 }
-function stop() { if (timer) clearInterval(timer); timer = null; }
+function stop() {
+  clearTimeout(initialTimer);
+  clearInterval(timer);
+  timer = initialTimer = null;
+}
 
-async function backfill(opts = {}) { return process.platform === 'win32' ? scanWinRecent(opts) : { added: 0, unsupported: true }; }
+async function backfill(opts = {}) { return process.platform === 'win32' ? scanWinRecent({ ...opts, force: true }) : { added: 0, unsupported: true }; }
 module.exports = { start, stop, backfill };

@@ -220,14 +220,42 @@
           <div class="v-split two"><div><div class="cal-legend" style="margin-bottom:8px"><span><i style="background:var(--plan)"></i>计划</span><span><i style="background:var(--meet)"></i>会议</span><span><i style="background:var(--todo-c)"></i>待办/提醒</span><span><i style="background:var(--deadline)"></i>截止</span><span><i style="background:var(--actual)"></i>实际活动</span><span><i style="border:1px dashed var(--brand);background:transparent"></i>AI 建议（待确认）</span></div><div id="cal-body"></div></div>
           <div><div class="card"><h3 style="margin:0 0 10px">计划 vs 实际 · <span id="cal-cmp-day" class="muted"></span></h3><div id="cal-cmp"></div></div>
           <div class="card" style="margin-top:12px"><div class="card-head"><h3>AI 建议</h3><span class="tiny muted">默认不直接写入日历</span></div><div id="cal-props"></div></div>
-          <div class="card" style="margin-top:12px"><h3 style="margin:0 0 8px">订阅与导出</h3><div class="tiny muted" style="margin-bottom:8px">在 Outlook / 手机日历中订阅本机 ICS（仅本机可访问，带令牌）。</div><div class="v-row"><button class="btn sm" id="cal-feed">复制订阅链接</button><button class="btn sm" id="cal-ics">导出 .ics</button></div></div></div></div>`;
+          <div class="card" style="margin-top:12px"><h3 style="margin:0 0 8px">订阅与导出</h3>
+            <label class="v-row tiny"><input type="checkbox" id="cal-feed-link-enabled" disabled> 允许带令牌的订阅链接</label>
+            <p class="tiny muted">默认关闭；可用 Authorization 请求头订阅本机日历。开启后令牌会出现在链接中，日历应用可能保存或同步链接；重新生成或关闭会撤销旧链接。</p>
+            <input class="v-input" id="cal-feed-url" aria-label="本机日历订阅地址" readonly style="width:100%;margin-bottom:8px">
+            <div class="v-row" style="flex-wrap:wrap"><button class="btn sm" id="cal-feed" disabled>复制订阅链接</button><button class="btn sm" id="cal-feed-rotate" disabled>重新生成链接</button><button class="btn sm" id="cal-feed-auth">复制 Authorization 值</button><button class="btn sm" id="cal-ics">导出 .ics</button></div>
+          </div></div></div>`;
         $('cal-mode').addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if (!b) return; CAL.mode = b.dataset.m; $('cal-mode').querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b)); CAL.load(); });
         root.querySelector('[data-nav="-1"]').parentElement.addEventListener('click', (e) => { const b = e.target.closest('[data-nav]'); if (!b) return; const n = Number(b.dataset.nav); if (n === 0) CAL.cursor = Date.now(); else { if (CAL.mode === 'month') { const d = new Date(CAL.cursor); d.setMonth(d.getMonth() + n); CAL.cursor = d.getTime(); } else CAL.cursor += n * (CAL.mode === 'day' ? 1 : CAL.mode === 'week' ? 7 : 14) * DAY; } CAL.load(); });
         const q = $('cal-quick');
         q.addEventListener('input', async () => { const v = q.value.trim(); const p = $('cal-parse'); if (!v) { p.textContent = ''; p.className = 'cal-parse'; return; } const r = await call('v23-calendar-parse', v); if (r && r[0]) { p.textContent = '→ ' + r[0].label + (r[0].rrule ? ' · 重复' : ''); p.className = 'cal-parse ok'; } else { p.textContent = '未识别时间（将作为无日期待办）'; p.className = 'cal-parse'; } });
         const add = async () => { const v = q.value.trim(); if (!v) return; const r = await call('v23-calendar-parse', v); let title = v; if (r && r[0]) title = v.replace(r[0].text, '').replace(/^[\s，,]+|[\s，,]+$/g, '') || v; const kind = /会|评审|面试|约/.test(v) ? 'meeting' : /前|截止/.test(v) ? 'deadline' : 'todo'; const o = await call('v23-calendar-create', { title, when: v, kind, rrule: r?.[0]?.rrule, end_at: r?.[0]?.end || (kind === 'meeting' && r?.[0] ? r[0].start + 3600000 : null), start_at: r?.[0]?.start }); if (o?.id) { q.value = ''; $('cal-parse').textContent = ''; toast('已添加到日历', { type: 'success' }); CAL.load(); } };
         $('cal-add').onclick = add; q.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
-        $('cal-feed').onclick = async () => { const f = await call('v23-calendar-feed'); await navigator.clipboard.writeText(f.url); toast(f.apiEnabled ? '订阅链接已复制' : '订阅链接已复制（需在 设置 → 集成 中开启本机 API）', { type: 'success' }); };
+        let feed;
+        const linkEnabled = $('cal-feed-link-enabled'), rotate = $('cal-feed-rotate'), copy = $('cal-feed');
+        const address = $('cal-feed-url');
+        const updateFeed = async (channel, arg) => {
+          linkEnabled.disabled = rotate.disabled = copy.disabled = true;
+          try {
+            const next = await call(channel, arg);
+            if (!next?.url) throw new Error(next?.error || '无法读取订阅设置');
+            feed = next;
+            address.value = feed.link || feed.url;
+            return true;
+          } catch (e) { toast(e.message); return false; }
+          finally {
+            linkEnabled.checked = !!feed?.linkEnabled;
+            linkEnabled.disabled = false;
+            rotate.disabled = !feed?.linkEnabled;
+            copy.disabled = !feed;
+          }
+        };
+        linkEnabled.onchange = () => updateFeed('v23-calendar-feed-link-enabled', linkEnabled.checked);
+        rotate.onclick = async () => { if (await updateFeed('v23-calendar-feed-rotate')) toast('已重新生成，旧链接已失效', { type: 'success' }); };
+        copy.onclick = async () => { await navigator.clipboard.writeText(feed.link || feed.url); toast(feed.apiEnabled ? '订阅链接已复制' : '订阅链接已复制（需在 设置 → 集成 中开启本机 API）', { type: 'success' }); };
+        $('cal-feed-auth').onclick = async () => { const f = await call('v23-calendar-feed', { includeBearer: true }); if (!f?.token) return toast(f?.error || '无法读取订阅令牌'); await navigator.clipboard.writeText('Bearer ' + f.token); toast('Authorization 值已复制，请勿分享', { type: 'success' }); };
+        updateFeed('v23-calendar-feed');
         $('cal-ics').onclick = () => exportIcs();
         $('cal-body').addEventListener('click', (e) => { const ev = e.target.closest('[data-ev]'); if (ev) { CAL.pop(ev.dataset.ev, e); return; } const dc = e.target.closest('[data-day]'); if (dc) { CAL.cursor = Number(dc.dataset.day); CAL.mode = 'day'; $('cal-mode').querySelectorAll('button').forEach(x => x.classList.toggle('active', x.dataset.m === 'day')); CAL.load(); } });
         $('cal-props').addEventListener('click', async (e) => { const b = e.target.closest('[data-pa]'); if (!b) return; await call('v23-inbox-act', { type: b.dataset.type, id: b.dataset.id, action: b.dataset.pa }); toast(b.dataset.pa === 'accept' ? '已加入日历' : '已忽略，不会再提示', { type: 'success' }); CAL.load(); refreshBadge(); });

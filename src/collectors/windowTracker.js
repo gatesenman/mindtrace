@@ -4,8 +4,10 @@ const execFileAsync = promisify(execFile);
 const store = require('../main/store');
 const status = require('../main/collectorStatus');
 const { friendlyAppName, isSelfApp } = require('../main/appNames');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
+const browserJoins = new Set();
 let current = null; // { id, app, process, title, startedAt }
 let idleSince = null;
 let getConfig = () => ({});
@@ -49,7 +51,7 @@ while ($true) {
         if ($cmdCache.Count -gt 200) { $cmdCache.Clear() }; $cmdCache[$procId] = $cmd
       }
     }
-    @{ ok = $true; title = $sb.ToString(); process = $pn; app = $desc; pid = $procId; exe = $exe; idle = $idle; cmd = $cmd } | ConvertTo-Json -Compress
+    @{ ok = $true; title = $sb.ToString(); process = $pn; app = $desc; pid = $procId; wid = $h.ToInt64().ToString(); exe = $exe; idle = $idle; cmd = $cmd } | ConvertTo-Json -Compress
   } catch { @{ ok = $false; error = "$($_.Exception.Message)" } | ConvertTo-Json -Compress }
   [Console]::Out.Flush()
 }
@@ -65,7 +67,7 @@ let hostFailStreak = 0;
 async function getForegroundHost(wantCmd) {
   const r = await fgHostGet().request(wantCmd ? 'cmd' : 'fg');
   if (!r || !r.ok) throw new Error(r && r.error || 'fg host');
-  return { title: r.title || '', process: r.process || '', app: r.app || r.process || '', pid: r.pid, exe: r.exe || '', idle: r.idle, cmd: r.cmd || '' };
+  return { title: r.title || '', process: r.process || '', app: r.app || r.process || '', pid: r.pid, wid: r.wid, exe: r.exe || '', idle: r.idle, cmd: r.cmd || '' };
 }
 
 async function getForeground(opts = {}) {
@@ -98,11 +100,11 @@ $sb = New-Object System.Text.StringBuilder 1024
 $procId = 0
 [void][W]::GetWindowThreadProcessId($h, [ref]$procId)
 $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
-@{ title = $sb.ToString(); process = $(if($p){$p.ProcessName}else{''}); app = $(if($p){$p.MainModule.FileVersionInfo.FileDescription}else{''}); pid = $procId; exe = $(if($p){$p.Path}else{''}) } | ConvertTo-Json -Compress
+@{ title = $sb.ToString(); process = $(if($p){$p.ProcessName}else{''}); app = $(if($p){$p.MainModule.FileVersionInfo.FileDescription}else{''}); pid = $procId; wid = $h.ToInt64().ToString(); exe = $(if($p){$p.Path}else{''}) } | ConvertTo-Json -Compress
 `;
       const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ' + script], { timeout: 5000, windowsHide: true, encoding: 'utf8' });
       const j = JSON.parse(stdout.trim() || '{}');
-      return { title: j.title || '', process: j.process || '', app: j.app || j.process || '', pid: j.pid, exe: j.exe || '' };
+      return { title: j.title || '', process: j.process || '', app: j.app || j.process || '', pid: j.pid, wid: j.wid, exe: j.exe || '' };
     }
     if (isLinux()) {
       try {
@@ -116,7 +118,7 @@ $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
           process = comm.trim();
           app = process;
         } catch (_) {}
-        return { title: title.trim(), process, app, pid: 0 };
+        return { title: title.trim(), process, app, pid: 0, wid: id };
       } catch (_) {
         return { title: 'Desktop', process: 'unknown', app: 'Desktop', pid: 0 };
       }
@@ -174,14 +176,17 @@ function isBlacklisted(fg, cfg) {
 
 async function tick() {
   const cfg = getConfig();
-  if (!cfg.authorized || cfg.privacy?.paused || !cfg.collectors?.window) {
+  const session = collection.begin(getConfig, 'window');
+  if (!session.active()) {
     if (!cfg.collectors?.window) status.disabled('window');
     return;
   }
   try {
     // 2.4.8：一次请求同时拿空闲秒数与前台窗口
     const fg0 = await getForeground({ cmd: true });
+    if (!session.active()) return;
     const idleSec = fg0 && typeof fg0.idle === 'number' ? fg0.idle : await getIdleSeconds();
+    if (!session.active()) return;
     const thresh = cfg.privacy?.idleThresholdSec || 180;
     if (idleSec >= thresh) {
       if (current) {
@@ -224,7 +229,7 @@ async function tick() {
       return;
     }
 
-    const same = current && current.title === fg.title && current.process === fg.process;
+    const same = current && current.title === fg.title && current.process === fg.process && current.wid === fg.wid;
     if (same) {
       status.ok('window', current.app || fg.app || '前台');
       return;
@@ -248,14 +253,22 @@ async function tick() {
       window_title: fg.title,
       meta: { pid: fg.pid, exe: fg.exe || undefined }
     });
-    current = id ? { id, app: fg.app, process: fg.process, title: fg.title, startedAt: now } : null;
+    current = id ? { id, app: fg.app, process: fg.process, title: fg.title, wid: fg.wid, startedAt: now } : null;
     if (!current) { status.ok('window', '已忽略系统切换'); return; }
     // 2.4.8：异步补文档对象/路径/正文/URL，不阻塞
     try {
       const enrich = require('../content/enrich');
       const row = { app_name: fg.app || fg.process, process_name: fg.process, window_title: fg.title };
-      enrich.enrichWindow(id, row, { cfg, cmdline: fg.cmd }).then(r => {
-        if (r && r.parsed && r.parsed.kind === 'browser') { const t = setTimeout(() => { try { enrich.joinBrowser(id, { cfg: getConfig() }); } catch (_) {} }, 75000); t.unref?.(); }
+      enrich.enrichWindow(id, row, { cfg, cmdline: fg.cmd, session }).then(r => {
+        if (!session.active() || r?.parsed?.kind !== 'browser') return;
+        const join = setTimeout(() => {
+          browserJoins.delete(join);
+          if (session.active()) {
+            try { enrich.joinBrowser(id, { cfg: getConfig(), session }); } catch (_) {}
+          }
+        }, 75000);
+        browserJoins.add(join);
+        join.unref?.();
       }).catch(e => require('../content/diag').err('enrich', e));
     } catch (_) {}
     onChange({ type: 'window', current });
@@ -277,6 +290,9 @@ function start(opts = {}) {
 function stop() {
   if (timer) clearInterval(timer);
   timer = null;
+  for (const join of browserJoins) clearTimeout(join);
+  browserJoins.clear();
+  lastFg = null;
   if (fgHost) fgHost.stop();
   if (current) {
     const ended = Date.now();

@@ -2,8 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const status = require('../main/collectorStatus');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
+let initialTimer = null;
 let getConfig = () => ({});
 let bus = null;
 const seen = new Map();
@@ -40,8 +42,10 @@ async function extractExcerpt(filePath) {
 }
 
 async function scan(opts = {}) {
-  const cfg = (opts.getConfig || getConfig)();
-  if (!cfg.authorized || cfg.privacy?.paused || (!cfg.collectors?.downloads && !opts.force)) {
+  const readConfig = opts.getConfig || getConfig;
+  const session = collection.begin(readConfig, opts.force ? null : 'downloads');
+  const cfg = readConfig();
+  if (!session.active()) {
     if (!cfg.collectors?.downloads) status.disabled('downloads');
     return;
   }
@@ -49,19 +53,22 @@ async function scan(opts = {}) {
   if (!fs.existsSync(dir)) return;
   let ents; try { ents = fs.readdirSync(dir); } catch { return; }
   const now = Date.now();
+  const oldest = Math.max(now - (opts.maxAgeDays || 3) * 86400000, opts.force ? 0 : cfg.privacy?.captureSince || 0);
   let added = 0;
   for (const name of ents.slice(0, opts.maxAgeDays ? 400 : 80)) {
     if (name.startsWith('.')) continue;
     const full = path.join(dir, name);
     let st; try { st = fs.statSync(full); } catch { continue; }
     if (!st.isFile()) continue;
-    if (now - st.mtimeMs > (opts.maxAgeDays || 3) * 86400000) continue;
+    if (st.mtimeMs < oldest) continue;
     const ext = path.extname(name).toLowerCase();
     const key = full + ':' + st.mtimeMs;
     if (seen.has(key)) continue;
-    seen.set(key, true);
     let content = '';
     if (TEXT_EXT.has(ext)) content = await extractExcerpt(full);
+    if (!session.active()) break;
+    if (seen.has(key)) continue;
+    seen.set(key, true);
     (opts.sink || ((e) => bus?.push(e)))({
       type: 'download',
       ts_start: st.mtimeMs,
@@ -74,7 +81,7 @@ async function scan(opts = {}) {
     });
     added++;
   }
-  status.ok('downloads', dir);
+  if (session.active()) status.ok('downloads', dir);
   return { added };
 }
 
@@ -83,10 +90,12 @@ function start(opts = {}) {
   bus = opts.bus;
   stop();
   timer = setInterval(scan, opts.intervalMs || 45000);
-  setTimeout(scan, 6000);
+  initialTimer = setTimeout(scan, 6000);
 }
 
 function stop() {
+  clearTimeout(initialTimer);
+  initialTimer = null;
   if (timer) clearInterval(timer);
   timer = null;
 }

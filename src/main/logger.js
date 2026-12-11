@@ -1,30 +1,41 @@
 const fs = require('fs');
 const path = require('path');
 const { app } = require('electron');
+const storage = require('../privacy/localStorage');
 
 let logPath = null;
 
 function initLogger() {
-  try {
-    const dir = app.getPath('userData');
-    fs.mkdirSync(dir, { recursive: true });
-    logPath = path.join(dir, 'crash.log');
-  } catch (e) {
-    logPath = path.join(require('os').tmpdir(), 'mindtrace-crash.log');
+  storage.initialize();
+  logPath = path.join(app.getPath('userData'), 'crash.log');
+  if (fs.existsSync(logPath)) {
+    const contents = fs.readFileSync(logPath);
+    if (!storage.isSealed(contents)) writeLog(contents);
   }
   return logPath;
+}
+
+function writeLog(contents) {
+  const bounded = contents.subarray(Math.max(0, contents.length - 256 * 1024));
+  storage.atomicWrite(logPath, storage.seal(bounded, 'crash-log'));
+}
+
+function readLogTail(file = logPath, lines = 200) {
+  if (!file || !fs.existsSync(file)) return '';
+  const contents = fs.readFileSync(file);
+  const decoded = storage.isSealed(contents) ? storage.unseal(contents, 'crash-log') : contents;
+  return decoded.toString('utf8').split('\n').slice(-lines).join('\n');
 }
 
 function appendLog(level, msg, err) {
   try {
     if (!logPath) initLogger();
     const line = `[${new Date().toISOString()}] [${level}] ${msg}${err ? ' | ' + (err.stack || err.message || err) : ''}\n`;
-    fs.appendFileSync(logPath, line, 'utf8');
+    writeLog(Buffer.from(readLogTail() + line));
   } catch (_) {}
 }
 
 function installProcessHandlers() {
-  initLogger();
   process.on('uncaughtException', (err) => {
     appendLog('FATAL', 'uncaughtException', err);
     console.error('uncaughtException', err);
@@ -37,4 +48,4 @@ function installProcessHandlers() {
 
 function getLogPath() { return logPath; }
 
-module.exports = { initLogger, appendLog, installProcessHandlers, getLogPath };
+module.exports = { initLogger, appendLog, installProcessHandlers, getLogPath, readLogTail };

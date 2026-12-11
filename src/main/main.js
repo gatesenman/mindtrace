@@ -27,7 +27,10 @@ const v23 = {
   search: require('../core/search'), budget: require('../core/budget'), demo: require('../core/demo'),
   kb: require('../kb'), memory: require('../memory'), calendar: require('../calendar'), zhtime: require('../calendar/zhtime')
 };
-const { installProcessHandlers, appendLog, getLogPath, initLogger } = require('./logger');
+const { installProcessHandlers, appendLog, getLogPath, initLogger, readLogTail } = require('./logger');
+const localStorage = require('../privacy/localStorage');
+const collection = require('../privacy/collectionSession');
+const calendarFeed = require('../calendar/feed');
 
 let mainWindow = null;
 let tray = null;
@@ -345,9 +348,11 @@ function buildTray() {
   } catch (_) {}
   const update = () => {
     const paused = !!config.privacy?.paused;
+    const authorized = !!config.authorized;
     const menu = Menu.buildFromTemplate([
       { label: '打开知迹', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
-      { label: paused ? '继续采集' : '暂停采集', click: () => setPaused(!paused) },
+      authorized ? { label: paused ? '继续采集' : '暂停采集', click: () => setPaused(!paused) } :
+        { label: '去授权采集', click: () => { mainWindow?.show(); mainWindow?.focus(); mainWindow?.webContents.send('open-view', { view: 'collect' }); } },
       { type: 'separator' },
       { label: '立即截图', click: () => screenshots.capture(true) },
       { label: '生成今日日报', click: () => summarizer.buildDailyJournal(config).catch(console.error) },
@@ -355,7 +360,7 @@ function buildTray() {
       { label: '退出', click: () => { app.isQuitting = true; app.quit(); } }
     ]);
     tray.setContextMenu(menu);
-    tray.setToolTip(paused ? '知迹 MindTrace（已暂停）' : '知迹 MindTrace');
+    tray.setToolTip(!authorized ? '知迹 MindTrace（未授权采集）' : (paused ? '知迹 MindTrace（已暂停）' : '知迹 MindTrace'));
   };
   tray.on('click', () => { mainWindow?.show(); mainWindow?.focus(); });
   update();
@@ -365,8 +370,13 @@ function buildTray() {
 let updateTray = () => {};
 
 function setPaused(paused) {
-  config.privacy.paused = !!paused;
+  paused = !!paused;
+  if (!!config.privacy.paused === paused) return;
+  config.privacy.paused = paused;
+  if (paused) workerHost.stop({ discard: true });
+  else config.privacy.captureSince = Date.now();
   saveConfig(config);
+  if (!paused && config.authorized) startCaptureCollectors();
   updateTray();
   broadcastStatus();
 }
@@ -379,13 +389,17 @@ function broadcastStatus() {
   });
 }
 
-function startCollectors() {
+function startCaptureCollectors() {
   const opts = { getConfig, clipboard, desktopCapturer, BrowserWindow };
   try {
     workerHost.start(opts);
   } catch (e) {
     appendLog('ERROR', 'workerHost.start', e);
   }
+}
+
+function startCollectors() {
+  startCaptureCollectors();
   try {
     if (config.api?.enabled) {
       apiServer.start({ getConfig });
@@ -396,8 +410,8 @@ function startCollectors() {
   scheduleReports();
 }
 
-function stopCollectors() {
-  try { workerHost.stop(); } catch (_) {}
+function stopCollectors({ discard = true } = {}) {
+  try { workerHost.stop({ discard }); } catch (_) {}
   apiServer.stop();
   try { mcpServer.stop(); } catch (_) {}
   if (summarizeTimer) clearInterval(summarizeTimer);
@@ -410,9 +424,7 @@ function notifyReportReady(report, kind = 'daily') {
   try {
     const { showToast } = require('../core/notify');
     const isEmpty = report?.status === 'NO_DATA';
-    const title = kind === 'weekly'
-      ? (report?.title || '本周周报已生成')
-      : (report?.title || '今日日报已生成');
+    const title = kind === 'weekly' ? '本周周报已生成' : '今日日报已生成';
     const body = isEmpty
       ? (kind === 'weekly' ? '本周暂无活动记录' : '今日暂无活动记录')
       : '已写入报告 · 点击查看';
@@ -439,6 +451,7 @@ function notifyReportReady(report, kind = 'daily') {
 function scheduleReports() {
   if (reportTimer) clearInterval(reportTimer);
   reportTimer = setInterval(() => {
+    if (!collection.begin(getConfig).active()) return;
     try {
       const now = new Date();
       // 每天 18:00–18:14 生成日报；周五同时生成周报
@@ -465,7 +478,7 @@ function scheduleSummarize() {
   if (summarizeTimer) clearInterval(summarizeTimer);
   const min = config.ai?.summarizeIntervalMin || 60;
   summarizeTimer = setInterval(() => {
-    summarizer.maybeAutoSummarize(config);
+    summarizer.maybeAutoSummarize(config, collection.begin(getConfig));
   }, Math.max(15, min) * 60 * 1000);
 }
 
@@ -721,19 +734,26 @@ function setDemoMode(on) {
 let pipelineBusy = false;
 async function runPipeline(trigger = 'manual') {
   if (pipelineBusy) return { skipped: true };
-  if (trigger !== 'manual' && (!config.authorized || config.v23?.autoPipeline === false)) return { skipped: true };
+  const session = trigger === 'manual' ? null : collection.begin(getConfig);
+  if (session && (!session.active() || config.v23?.autoPipeline === false)) return { skipped: true };
   pipelineBusy = true;
   try {
-    const r = await v23.pipeline.run({ cfg: config });
+    const r = await v23.pipeline.run({ cfg: config, signal: session?.signal });
     store.persist();
     mainWindow?.webContents.send('v23-changed', { trigger, summary: r });
     return r;
-  } catch (e) { appendLog('ERROR', 'pipeline', e); return { error: e.message }; } finally { pipelineBusy = false; }
+  } catch (e) {
+    if (session?.signal.aborted) return { skipped: true };
+    appendLog('ERROR', 'pipeline', e);
+    return { error: e.message };
+  } finally {
+    pipelineBusy = false;
+  }
 }
 function showReminder(n) {
   try {
     if (Notification.isSupported()) {
-      const notif = new Notification({ title: n.title, body: n.body + '（点击打开日历）', silent: false });
+      const notif = new Notification({ title: '知迹日程提醒', body: '点击打开日历查看详情', silent: false });
       notif.on('click', () => { mainWindow?.show(); mainWindow?.webContents.send('open-view', { view: 'calendar', id: n.id }); });
       notif.show();
     }
@@ -794,11 +814,24 @@ function registerV23Ipc() {
     if (r.canceled) return { ok: false };
     fs.writeFileSync(r.filePath, v23.calendar.exportIcs()); return { ok: true, path: r.filePath };
   });
-  h('v23-calendar-feed', () => {
-    config.calendar = config.calendar || {};
-    if (!config.calendar.feedToken) { config.calendar.feedToken = crypto.randomUUID().replace(/-/g, ''); saveConfig(config); }
-    return { url: `http://127.0.0.1:${config.api?.port || 17321}/calendar/feed.ics?token=${config.calendar.feedToken}`, apiEnabled: !!config.api?.enabled };
+  h('v23-calendar-feed', (_e, { includeBearer = false } = {}) => {
+    if (!includeBearer) return calendarFeed.settings(config);
+    if (!config.calendar?.feedBearerToken) {
+      config.calendar = config.calendar || {};
+      config.calendar.feedBearerToken = crypto.randomUUID().replace(/-/g, '');
+      delete config.calendar.feedToken;
+      saveConfig(config);
+    }
+    return { token: config.calendar.feedBearerToken };
   });
+  const updateCalendarFeedLink = (enabled, rotate) => {
+    const next = calendarFeed.configureLink(config, enabled, rotate);
+    saveConfig(next);
+    config = next;
+    return calendarFeed.settings(config);
+  };
+  h('v23-calendar-feed-link-enabled', (_e, enabled) => updateCalendarFeedLink(enabled, false));
+  h('v23-calendar-feed-rotate', () => updateCalendarFeedLink(config.calendar?.feedLinkEnabled, true));
   // 待处理
   h('v23-inbox', () => v23.inbox.list().map(i => ({ ...i, demo: v23.demo.isDemo({ memory: 'memories', calendar: 'calendar_events', calendar_change: 'calendar_events', merge: 'merge_suggestions', conflict: 'claims' }[i.type], i.id) || (i.type === 'conflict' && v23.demo.isDemo('claims', i.id)) })));
   h('v23-inbox-counts', () => v23.inbox.counts());
@@ -836,7 +869,8 @@ function registerIpc() {
   ipcMain.handle('get-state', () => ({
     config: {
       ...config,
-      ai: { ...config.ai, apiKey: config.ai.apiKey ? '••••' + config.ai.apiKey.slice(-4) : '' }
+      ai: { ...config.ai, apiKey: config.ai.apiKey ? '••••' + config.ai.apiKey.slice(-4) : '' },
+      calendar: { ...config.calendar, feedToken: undefined, feedBearerToken: undefined, feedLinkToken: undefined }
     },
     configRawKeySet: !!config.ai.apiKey,
     platform: process.platform,
@@ -846,6 +880,8 @@ function registerIpc() {
   }));
 
   ipcMain.handle('set-config', (_e, patch) => {
+    const wasPaused = config.privacy.paused;
+    const wasAuthorized = config.authorized;
     // preserve real api key if masked
     if (patch.ai && typeof patch.ai.apiKey === 'string' && patch.ai.apiKey.startsWith('••••')) {
       patch.ai.apiKey = config.ai.apiKey;
@@ -858,9 +894,14 @@ function registerIpc() {
       return a;
     };
     config = merge(config, patch);
+    if ((wasPaused && !config.privacy.paused) ||
+        (wasAuthorized !== config.authorized && (wasAuthorized || config.privacy.captureSince))) {
+      config.privacy.captureSince = Date.now();
+    }
     saveConfig(config);
     applyBoot();
-    if (patch.api || patch.collectors || patch.privacy || patch.watchFolders) {
+    if (patch.api || patch.collectors || patch.privacy || patch.watchFolders ||
+        'authorized' in patch || 'startCollectingOnLaunch' in patch) {
       stopCollectors();
       if (config.authorized && config.startCollectingOnLaunch !== false) startCollectors();
     } else {
@@ -875,12 +916,18 @@ function registerIpc() {
   });
 
   ipcMain.handle('authorize', (_e, ok, collectorsPatch) => {
+    const collectors = ok && collectorsPatch && typeof collectorsPatch === 'object'
+      ? { ...config.collectors, ...collectorsPatch } : config.collectors;
+    if (ok && !Object.values(collectors || {}).some(Boolean)) {
+      return { ok: false, error: '请先开启至少一个采集项' };
+    }
+    if (config.authorized !== !!ok && (config.authorized || config.privacy.captureSince)) {
+      config.privacy.captureSince = Date.now();
+    }
     config.authorized = !!ok;
     config.onboardingCompleted = !!ok;
     config.authorizedAt = ok ? new Date().toISOString() : null;
-    if (ok && collectorsPatch && typeof collectorsPatch === 'object') {
-      config.collectors = { ...config.collectors, ...collectorsPatch };
-    }
+    if (ok) config.collectors = collectors;
     saveConfig(config);
     if (ok) startCollectors();
     else stopCollectors();
@@ -1004,18 +1051,9 @@ function registerIpc() {
   ipcMain.handle('search-fts', (_e, q) => store.searchFts(q, 50));
   ipcMain.handle('get-budget', () => workerHost.getBudget());
   ipcMain.handle('add-quick-note', (_e, payload) => {
-    const bus = workerHost.getBus();
-    if (bus) {
-      const notes = require('../collectors/notes');
-      // ensure bus on notes module
-      notes.start({ getConfig, bus });
-      notes.addQuickNote(payload || {});
-      return { ok: true };
-    }
-    // fallback direct store
     const id = store.insertActivity({
       type: 'note', started_at: Date.now(), app_name: '速记',
-      window_title: (payload && payload.title) || '速记',
+      window_title: (payload && payload.title) || `速记 ${new Date().toLocaleString('zh-CN')}`,
       content: (payload && payload.content) || '',
       meta: { quick: true, tags: (payload && payload.tags) || [] }
     });
@@ -1041,11 +1079,21 @@ function registerIpc() {
     if (!config.api.enabled) { config.api.enabled = true; saveConfig(config); try { apiServer.start({ getConfig }); mcpServer.start({ getConfig, hooks: { version: app.getVersion() } }); } catch (e) { appendLog('ERROR', 'ensureApi', e); } }
     else saveConfig(config);
   } });
-  ipcMain.handle('pro-get-rules', () => ({ rules: config.privacy.rules || [], sensitiveDetection: config.privacy.sensitiveDetection !== false, localOnly: !!config.privacy.localOnly }));
+  ipcMain.handle('pro-get-rules', () => ({
+    rules: config.privacy.rules || [],
+    sensitiveDetection: config.privacy.sensitiveDetection !== false,
+    localOnly: !!config.privacy.localOnly,
+    allowCloudVision: config.privacy.allowCloudVision === true,
+  }));
   ipcMain.handle('pro-set-rules', safe((_e, o = {}) => {
     if (Array.isArray(o.rules)) config.privacy.rules = o.rules.filter(r => r && r.match).map(r => ({ match: String(r.match), scope: r.scope === 'site' ? 'site' : 'app', mode: ['none', 'title', 'full'].includes(r.mode) ? r.mode : 'none' }));
     if (typeof o.sensitiveDetection === 'boolean') config.privacy.sensitiveDetection = o.sensitiveDetection;
     if (typeof o.localOnly === 'boolean') config.privacy.localOnly = o.localOnly;
+    if (typeof o.allowCloudVision === 'boolean') config.privacy.allowCloudVision = o.allowCloudVision;
+    if (Array.isArray(o.rules) || typeof o.sensitiveDetection === 'boolean' ||
+        typeof o.localOnly === 'boolean' || typeof o.allowCloudVision === 'boolean') {
+      workerHost.invalidateCaptures();
+    }
     if (typeof o.monthlyBudgetUsd === 'number') config.ai.monthlyBudgetUsd = Math.max(0, o.monthlyBudgetUsd);
     saveConfig(config); pro.audit('privacy', 'update-rules', null, o);
     return { ok: true };
@@ -1117,18 +1165,30 @@ function registerIpc() {
   });
   ipcMain.handle('get-log-path', () => getLogPath());
   ipcMain.handle('open-log', async () => {
-    const p = getLogPath();
-    if (p) await shell.openPath(p);
-    return { ok: true, path: p };
+    await dialog.showMessageBox(mainWindow, {
+      title: '崩溃日志', message: '最近的应用日志',
+      detail: readLogTail(getLogPath(), 30) || '暂无日志', buttons: ['关闭'],
+    });
+    return { ok: true };
   });
 }
 
 
 app.whenReady().then(async () => {
   if (!gotLock) return;
-  installProcessHandlers();
-  initLogger();
-  config = loadConfig();
+  try {
+    localStorage.initialize();
+    initLogger();
+    installProcessHandlers();
+    config = loadConfig();
+    await store.initStore({ encryptionKey: localStorage.keyFor('sqlite') });
+    require('../privacy/screenshotFiles').migrate();
+    fs.rmSync(path.join(app.getPath('userData'), 'icon-cache'), { recursive: true, force: true });
+  } catch (err) {
+    dialog.showErrorBox('无法打开 MindTrace 本机数据', err.message);
+    app.exit(1);
+    return;
+  }
   if (config.demoMode) { /* will seed after store init */ }
   if (process.argv.includes('--screenshot-tour')) {
     config.onboardingCompleted = false;
@@ -1140,14 +1200,13 @@ app.whenReady().then(async () => {
     config.api.token = crypto.randomUUID().replace(/-/g, '').slice(0, 24);
     saveConfig(config);
   }
-  await store.initStore();
   require('./devShot').seed(store);
   pro.init({ getConfig: () => config });
   try { v23.schema.migrate(); } catch (e) { appendLog('ERROR', 'v23-migrate', e); }
   v23.pipeline.setConfigGetter(() => config);
   v23.memory.setThreshold(config.wiki?.memoryMinConfidence ?? 0.7);
   v23.calendar.setNotifier(showReminder);
-  setInterval(() => { try { const ids = v23.calendar.tick(); if (ids.length) store.persist(); } catch (e) { console.error('reminder', e.message); } }, 60 * 1000);
+  setInterval(() => { try { const ids = v23.calendar.tick(Date.now(), collection.begin(getConfig)); if (ids.length) store.persist(); } catch (e) { console.error('reminder', e.message); } }, 60 * 1000);
   setInterval(() => runPipeline('timer'), Math.max(5, config.v23?.pipelineIntervalMin || 10) * 60 * 1000);
   setTimeout(() => runPipeline('boot'), 30 * 1000);
   store.setInsertPolicy(row => pro.applyPolicy(row));
@@ -1194,7 +1253,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => {
   app.isQuitting = true;
   try { globalShortcut.unregisterAll(); } catch (_) {}
-  stopCollectors();
+  stopCollectors({ discard: false });
   store.closeStore();
 });
 
@@ -1215,6 +1274,7 @@ try {
     dialog: __electron.dialog,
     shell: __electron.shell,
     ipcMain: __electron.ipcMain,
+    getConfig: () => config || { privacy: { localOnly: true } },
     owner: 'gatesenman',
     repo: "mindtrace",
     productName: __pkg.productName || __pkg.name || "mindtrace",

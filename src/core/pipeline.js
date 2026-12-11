@@ -27,7 +27,8 @@ function knownEntities(limit = 200) {
   return store.all(`SELECT e.name, e.type, (SELECT group_concat(alias,'|') FROM entity_aliases a WHERE a.entity_id=e.id) al FROM entities e WHERE status='active' ORDER BY salience DESC LIMIT ?`, [limit]).map(r => ({ name: r.name, type: r.type, aliases: (r.al || '').split('|').filter(Boolean) }));
 }
 
-async function extractBatch(batch, cfg) {
+async function extractBatch(batch, cfg, { signal } = {}) {
+  signal?.throwIfAborted();
   const items = batch.map((c, i) => ({ key: 'c' + i, text: c.text.slice(0, 1500), ts: c.observed_at, app: c.app }));
   const known = knownEntities(60);
   const ai = cfg?.ai || {};
@@ -38,9 +39,12 @@ async function extractBatch(batch, cfg) {
   if (canLLM && budget.allow('extract', cfg, est)) {
     try {
       const { chatCompletion, parseJsonLoose } = require('../ai/client');
-      const r = await chatCompletion(cfg, [{ role: 'system', content: 'UNIFIED_EXTRACT' }, { role: 'user', content: prompt }], { purpose: 'extract', max_tokens: 1800, temperature: 0.1 });
+      const r = await chatCompletion(cfg, [{ role: 'system', content: 'UNIFIED_EXTRACT' }, { role: 'user', content: prompt }], { purpose: 'extract', max_tokens: 1800, temperature: 0.1, signal });
       out = parseJsonLoose(r.content); mode = 'llm';
-    } catch (e) { console.error('[pipeline] llm extract failed, fallback rules:', e.message); }
+    } catch (e) {
+      signal?.throwIfAborted();
+      console.error('[pipeline] llm extract failed, fallback rules:', e.message);
+    }
   }
   if (!out || typeof out !== 'object') { out = rules.extractChunks(items, known); mode = canLLM ? 'rules-fallback' : 'rules'; }
   return { out, items, mode };
@@ -88,8 +92,9 @@ function apply(batch, items, out) {
 
 let running = false;
 /** 一次完整增量处理 */
-async function run({ cfg = cfgGetter(), maxBatches = 50 } = {}) {
+async function run({ cfg = cfgGetter(), maxBatches = 50, signal } = {}) {
   if (running) return { skipped: true };
+  signal?.throwIfAborted();
   running = true;
   const t0 = Date.now();
   try {
@@ -99,13 +104,14 @@ async function run({ cfg = cfgGetter(), maxBatches = 50 } = {}) {
     for (let i = 0; i < maxBatches; i++) {
       const batch = store.all(`SELECT c.*, d.app, d.title FROM chunks c LEFT JOIN documents d ON d.id=c.doc_id WHERE c.extracted_at IS NULL AND c.privacy_level='full' ORDER BY c.observed_at LIMIT ?`, [BATCH]);
       if (!batch.length) break;
-      // 预过滤标签：无时间/无实体线索的块仍抽取实体，标签供 LLM 关注
-      for (const c of batch) { const pf = zhtime.prefilter(c.text); store.run(`UPDATE chunks SET tags=? WHERE id=?`, [JSON.stringify(pf), c.id]); }
-      const { out, items, mode } = await extractBatch(batch, cfg);
+      const { out, items, mode } = await extractBatch(batch, cfg, { signal });
+      signal?.throwIfAborted();
       store.transaction(() => {
         summary.applied.push(apply(batch, items, out));
         const now = Date.now();
-        for (const c of batch) store.run(`UPDATE chunks SET extracted_at=? WHERE id=?`, [now, c.id]);
+        for (const c of batch) {
+          store.run(`UPDATE chunks SET tags=?, extracted_at=? WHERE id=?`, [JSON.stringify(zhtime.prefilter(c.text)), now, c.id]);
+        }
       });
       summary.batches++; summary.modes[mode] = (summary.modes[mode] || 0) + 1;
     }

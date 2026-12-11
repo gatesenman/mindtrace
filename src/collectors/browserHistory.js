@@ -4,8 +4,10 @@ const os = require('os');
 const initSqlJs = require('sql.js');
 const store = require('../main/store');
 const status = require('../main/collectorStatus');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
+let initialTimer = null;
 let getConfig = () => ({});
 const lastByPath = new Map();
 let SQL = null;
@@ -63,49 +65,32 @@ function isBlacklistedUrl(url, cfg) {
   return false;
 }
 
-async function readHistoryFile(filePath, sinceChromeTime, browserName, profile) {
+async function readHistoryFile(filePath, sinceChromeTime, browserName, profile, session) {
   if (!fs.existsSync(filePath)) return [];
-  const safe = Buffer.from(filePath, 'utf8').toString('hex').slice(0, 24);
-  const tmp = path.join(os.tmpdir(), `mt-hist-${browserName}-${safe}-${Date.now()}.db`);
+  if (!SQL) SQL = await initSqlJs();
+  if (!session.active()) return [];
+  const db = new SQL.Database(fs.readFileSync(filePath));
   try {
-    fs.copyFileSync(filePath, tmp);
-  } catch (e) {
-    try {
-      const buf = fs.readFileSync(filePath);
-      fs.writeFileSync(tmp, buf);
-    } catch (e2) {
-      throw new Error(`无法复制历史库（可能被占用）: ${path.basename(path.dirname(filePath))}/${path.basename(filePath)}`);
-    }
-  }
-  try {
-    if (!SQL) SQL = await initSqlJs();
-    const filebuf = fs.readFileSync(tmp);
-    const db = new SQL.Database(filebuf);
-    const rows = [];
-    const stmt = db.prepare(
-      `SELECT url, title, last_visit_time, visit_count FROM urls WHERE last_visit_time > ? ORDER BY last_visit_time DESC LIMIT 200`
+    const [result] = db.exec(
+      `SELECT url, title, last_visit_time, visit_count FROM urls WHERE last_visit_time > ? ORDER BY last_visit_time DESC LIMIT 200`,
+      [sinceChromeTime]
     );
-    stmt.bind([sinceChromeTime]);
-    while (stmt.step()) rows.push(stmt.getAsObject());
-    stmt.free();
-    db.close();
-    return rows.map(r => ({
-      url: r.url,
-      title: r.title,
-      visitedAt: chromeTimeToMs(r.last_visit_time),
-      visitCount: r.visit_count,
+    return (result?.values || []).map(([url, title, chromeTime, visitCount]) => ({
+      url,
+      title,
+      visitedAt: chromeTimeToMs(chromeTime),
+      visitCount,
       browser: browserName,
       profile,
-      chromeTime: r.last_visit_time
+      chromeTime
     }));
-  } finally {
-    try { fs.unlinkSync(tmp); } catch (_) {}
-  }
+  } finally { db.close(); }
 }
 
 async function poll(opts = {}) {
-  const cfg = (opts.getConfig || getConfig)();
-  if (!cfg.authorized || cfg.privacy?.paused || (!cfg.collectors?.browser && !opts.force)) {
+  const readConfig = opts.getConfig || getConfig;
+  const session = collection.begin(readConfig, opts.force ? null : 'browser');
+  if (!session.active()) {
     status.disabled('browser');
     return;
   }
@@ -117,26 +102,29 @@ async function poll(opts = {}) {
     }
     let added = 0;
     for (const p of profiles) {
-      const since = opts.sinceMs ? (opts.sinceMs + 11644473600000) * 1000 : (lastByPath.get(p.filePath) || ((Date.now() + 11644473600000) * 1000 - 24 * 3600 * 1000000));
+      const before = lastByPath.get(p.filePath) || (Date.now() + 11644473600000 - 86400000) * 1000;
+      const cutoff = (readConfig().privacy?.captureSince || 0) + 11644473600000;
+      const since = opts.sinceMs ? (opts.sinceMs + 11644473600000) * 1000 : Math.max(before, cutoff * 1000);
       let rows = [];
       try {
-        rows = await readHistoryFile(p.filePath, since, p.browser, p.profile);
+        rows = await readHistoryFile(p.filePath, since, p.browser, p.profile, session);
       } catch (e) {
+        if (!session.active()) return;
         status.err('browser', e);
         continue;
       }
+      if (!session.active()) return;
+      const cfg = readConfig();
       let maxCt = since;
       for (const r of rows.reverse()) {
+        maxCt = Math.max(maxCt, r.chromeTime);
         if (isBlacklistedUrl(r.url, cfg)) continue;
         const exists = store.get(
           `SELECT id FROM activities WHERE type='browser' AND url=? AND started_at>? LIMIT 1`,
           [r.url, r.visitedAt - 60000]
         );
-        if (exists) {
-          maxCt = Math.max(maxCt, r.chromeTime);
-          continue;
-        }
-        store.insertActivity({
+        if (exists) continue;
+        const id = store.insertActivity({
           type: 'browser',
           started_at: r.visitedAt,
           ended_at: r.visitedAt,
@@ -146,8 +134,7 @@ async function poll(opts = {}) {
           url: r.url,
           meta: { visitCount: r.visitCount, browser: p.browser, profile: p.profile }
         });
-        added++;
-        maxCt = Math.max(maxCt, r.chromeTime);
+        if (id) added++;
       }
       if (!opts.sinceMs) lastByPath.set(p.filePath, maxCt || since);
     }
@@ -165,10 +152,12 @@ function start(opts = {}) {
   if (!cfg.collectors?.browser) { status.disabled('browser'); return; }
   status.setStatus('browser', { status: 'ok', message: '已启动' });
   timer = setInterval(() => { poll().catch(e => status.err('browser', e)); }, opts.intervalMs || 60000);
-  setTimeout(() => { poll().catch(e => status.err('browser', e)); }, 5000);
+  initialTimer = setTimeout(() => { poll().catch(e => status.err('browser', e)); }, 5000);
 }
 
 function stop() {
+  clearTimeout(initialTimer);
+  initialTimer = null;
   if (timer) clearInterval(timer);
   timer = null;
   status.idle('browser');

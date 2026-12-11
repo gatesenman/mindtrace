@@ -16,7 +16,7 @@ let knowledgeTab = 'journals';
 let presets = {};
 let obStep = 1;
 let highlightId = null;
-let obCollectors = { window: false, browser: false, documents: false, clipboard: false, screenshots: false };
+let obCollectors = {};
 
 function $(id) { return document.getElementById(id); }
 function emptyState(title, desc) {
@@ -195,15 +195,19 @@ function updateStatus() {
   const paused = state.config.privacy.paused;
   const auth = state.config.authorized;
   const anyOn = Object.values(state.config.collectors || {}).some(Boolean);
-  if (!auth || !state.config.onboardingCompleted) {
+  if (!state.config.onboardingCompleted) {
     pill.className = 'status-pill off'; $('status-text').textContent = '未就绪';
+  } else if (!auth) {
+    pill.className = 'status-pill off'; $('status-text').textContent = '未授权采集';
   } else if (paused || !anyOn) {
     pill.className = 'status-pill pause'; $('status-text').textContent = paused ? '已暂停' : '未开启采集项';
   } else {
     pill.className = 'status-pill on'; $('status-text').textContent = '采集中';
   }
-  $('btn-pause').textContent = paused ? '恢复采集' : (anyOn ? '暂停采集' : '去开启采集项');
-  $('btn-pause').dataset.mode = (!paused && !anyOn) ? 'setup' : '';
+  $('btn-pause').textContent = !auth ? '去授权采集' : (paused ? '恢复采集' : (anyOn ? '暂停采集' : '去开启采集项'));
+  $('btn-pause').dataset.mode = !auth || (!paused && !anyOn) ? 'setup' : '';
+  $('collect-authorization').classList.toggle('hidden', auth);
+  $('btn-authorize-collect').disabled = !anyOn;
   $('api-hint').textContent = `http://127.0.0.1:${state.apiPort}`;
 }
 
@@ -686,7 +690,7 @@ function bind() {
 
   $('ob-next1').onclick = () => showObStep(2);
   $('ob-back2').onclick = () => showObStep(1);
-  $('ob-skip2').onclick = () => { obCollectors = { window:false,browser:false,documents:false,clipboard:false,screenshots:false }; showObStep(3); };
+  $('ob-skip2').onclick = () => { obCollectors = Object.fromEntries(Object.keys(readObCollectors()).map(key => [key, false])); showObStep(3); };
   $('ob-next2').onclick = () => { obCollectors = readObCollectors(); showObStep(3); };
   $('ob-back3').onclick = () => showObStep(2);
   $('ob-skip3').onclick = () => showObStep(4);
@@ -709,12 +713,14 @@ function bind() {
     if (r.ok) { const f = aiForm('ob-ai-'); const patch = { ai: { provider: f.provider, baseUrl: f.baseUrl, model: r.model, visionModel: f.visionModel } }; if (f.apiKey) patch.ai.apiKey = f.apiKey; await window.mindtrace.setConfig(patch); }
   };
   $('ob-finish').onclick = async () => {
+    const optedIn = Object.values(obCollectors).some(Boolean);
     await window.mindtrace.setConfig({
       collectors: obCollectors,
       startOnBoot: $('ob-boot').checked,
-      startCollectingOnLaunch: $('ob-start').checked
+      startCollectingOnLaunch: $('ob-start').checked,
+      onboardingCompleted: true
     });
-    await window.mindtrace.authorize(true);
+    if (optedIn) await window.mindtrace.authorize(true);
     await refreshState();
     toast('欢迎使用知迹');
     showView('dashboard');
@@ -789,6 +795,13 @@ function bind() {
   });
   $('chat-input').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); ask(); } };
 
+  $('btn-authorize-collect').onclick = async () => {
+    const r = await window.mindtrace.authorize(true);
+    await refreshState();
+    if (!r.ok) return toast(r.error || '无法授权采集');
+    toast('已授权采集');
+    showView('collect');
+  };
   $('btn-save-collect').onclick = async () => {
     const demoOn = !!$('demo-mode')?.checked;
     if (demoOn !== !!state.config.demoMode) await window.mindtrace.setDemoMode(demoOn);
