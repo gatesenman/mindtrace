@@ -76,12 +76,12 @@ Please report vulnerabilities privately via [GitHub Security Advisories](https:/
 
 This project is licensed under the MIT license. See the [LICENSE](LICENSE) file for details.
 
-## 版本检查与更新
+## Checking for updates
 
-- **当前版本**：见本仓库 `package.json` / `VERSION` / 应用关于对话框中的版本号。
-- **检查最新版**：打开 [GitHub Releases](https://github.com/gatesenman/mindtrace/releases/latest)，或在桌面应用中使用 **帮助 → 检查更新…**（若提供）。
-- **在线更新**：桌面安装版可从关于/帮助入口下载最新 Release 安装包并打开安装；库与 CLI 请使用对应包管理器或 `git pull` 后按文档重新安装。
-- **命令行检查（可选）**：
+- Right-click the MindTrace tray icon and select **检查更新…** (Check for updates). You can also check [GitHub Releases](https://github.com/gatesenman/mindtrace/releases/latest) in your browser.
+- Windows x64 builds offer the matching download. The installer opens after download. The portable build downloads through your browser. Quit MindTrace from the tray before running the new portable executable.
+- If no matching file is available, the app offers to open the release page. In local-only mode, the app blocks update requests.
+- To check from the command line, run the following.
 
 ```bash
 curl -s https://api.github.com/repos/gatesenman/mindtrace/releases/latest | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('tag_name'), d.get('html_url'))"

@@ -28,6 +28,7 @@ const v23 = {
   kb: require('../kb'), memory: require('../memory'), calendar: require('../calendar'), zhtime: require('../calendar/zhtime')
 };
 const { installProcessHandlers, appendLog, getLogPath, initLogger } = require('./logger');
+const { registerGatesenmanUpdates } = require('./gatesenmanUpdateBridge.cjs');
 
 let mainWindow = null;
 let tray = null;
@@ -337,7 +338,7 @@ function refreshTrayImage() {
   try { tray.setImage(trayIcon()); } catch (e) { console.error('tray image', e.message); }
 }
 
-function buildTray() {
+function buildTray(showUpdates) {
   tray = new Tray(trayIcon());
   try {
     screen.removeAllListeners('display-metrics-changed');
@@ -352,6 +353,7 @@ function buildTray() {
       { label: '立即截图', click: () => screenshots.capture(true) },
       { label: '生成今日日报', click: () => summarizer.buildDailyJournal(config).catch(console.error) },
       { type: 'separator' },
+      { label: '检查更新…', click: showUpdates },
       { label: '退出', click: () => { app.isQuitting = true; app.quit(); } }
     ]);
     tray.setContextMenu(menu);
@@ -1155,8 +1157,11 @@ app.whenReady().then(async () => {
   }, 6 * 3600 * 1000);
   if (config.demoMode) seedDemoData();
   registerIpc();
+  const { showUpdates } = registerGatesenmanUpdates({
+    app, Menu, dialog, shell, ipcMain, getConfig, repo: 'mindtrace', productName: app.name
+  });
   createWindow();
-  updateTray = buildTray();
+  updateTray = buildTray(showUpdates);
   applyBoot();
   registerPauseHotkey();
   if (config.authorized && config.startCollectingOnLaunch !== false) startCollectors();
@@ -1179,23 +1184,4 @@ app.on('window-all-closed', () => {
     // keep tray
   }
 });
-
-/* gatesenman: version-check + online-update + copyright */
-try {
-  const __gsu = require("./gatesenmanUpdateBridge.cjs");
-  const __electron = require('electron');
-  const __pkg = require("../../package.json");
-  __gsu.registerGatesenmanUpdates({
-    app: __electron.app,
-    Menu: __electron.Menu,
-    dialog: __electron.dialog,
-    shell: __electron.shell,
-    ipcMain: __electron.ipcMain,
-    owner: 'gatesenman',
-    repo: "mindtrace",
-    productName: __pkg.productName || __pkg.name || "mindtrace",
-  });
-} catch (e) {
-  console.warn('[gatesenman-update] bridge failed', e);
-}
 
