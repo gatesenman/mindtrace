@@ -82,6 +82,10 @@ To understand changed foreground frames with a model, open **Settings → AI mod
 
 The local API and MCP integration are off by default. Enable them in **Settings → External AI access**. They require a token, reject browser origins, and serve data only over loopback while collection is authorized and not paused. Trusted clients can query feedback from screen understanding as activity text. External clients may retain or sync their own copies; MindTrace cannot revoke data already received. Calendar subscriptions use a separate `Authorization: Bearer …` header by default. If your local calendar client cannot set headers, you can opt into a read-only subscription link in **Calendar → Subscription and export**, or export an `.ics` file manually. Calendar apps may save or sync the token in the link. Turning off link access or regenerating the link revokes the old URL without changing header access.
 
+## Desktop preferences
+
+In **Settings → General**, choose system, light, or dark appearance for the main and Recall windows. Packaged Windows and macOS builds can manage startup at login without changing collection consent or pause state. Choose whether closing the main window keeps the app in the system tray or quits it. Turning off desktop notifications does not disable in-app reminders or automatic reports.
+
 ## Backup and restore
 
 In **Settings → Encrypted backup and restore**, choose a passphrase of at least eight characters and export an `.mtbak` file. The file contains MindTrace records and available screenshots. Keep the passphrase somewhere safe. You will need it to restore the file.

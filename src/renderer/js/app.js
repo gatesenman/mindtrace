@@ -5,7 +5,7 @@ const titles = {
   knowledge: ['知识库', '日刊 · 主题 · 人物 · 项目 · 所学 · 待办'],
   chat: ['智能问答', '用自然语言检索你的数字资产'],
   collect: ['采集中心', '查看系统覆盖范围，决定哪些来源可以记录。'],
-  ai: ['设置', '管理本机隐私、模型、外部 AI 接入和备份。']
+  ai: ['设置', '管理桌面偏好、本机隐私、模型与备份。']
 };
 
 let state = null;
@@ -171,6 +171,7 @@ async function refreshState() {
   fillPresetSelect($('ob-ai-preset'), state.config.ai.provider);
   fillModelList('ai-', null); fillModelList('ob-ai-', null);
   updateStatus();
+  $('ob-login-option').classList.toggle('hidden', !state.loginSupported);
   if (!state.config.onboardingCompleted) {
     $('onboarding').classList.remove('hidden');
     showObStep(1);
@@ -235,7 +236,6 @@ function applyConfigToForm() {
   $('bl-apps').value = (c.privacy.blacklistApps || []).join('\n');
   $('bl-sites').value = (c.privacy.blacklistSites || []).join('\n');
   $('bl-keys').value = (c.privacy.blacklistKeywords || []).join('\n');
-  $('start-boot').checked = !!c.startOnBoot;
   if ($('demo-mode')) $('demo-mode').checked = !!c.demoMode;
   $('demo-banner')?.classList.toggle('hidden', !c.demoMode);
   if ($('btn-seed')) $('btn-seed').textContent = c.demoMode ? '关闭示例数据' : '体验示例数据';
@@ -279,6 +279,7 @@ function showView(name) {
   if (name === 'chat') loadChat();
   if (name === 'collect') loadCollectorStatus();
   if (name === 'wiki') loadWiki();
+  if (name === 'ai') window.MTUX?.refreshGeneralSettings();
 }
 
 function navigateTo(name) {
@@ -744,13 +745,17 @@ function bind() {
     const optedIn = Object.values(obCollectors).some(Boolean);
     await window.mindtrace.setConfig({
       collectors: obCollectors,
-      startOnBoot: $('ob-boot').checked,
       startCollectingOnLaunch: $('ob-start').checked,
       onboardingCompleted: true
     });
     if (optedIn) await window.mindtrace.authorize(true);
+    let loginError;
+    if (state.loginSupported && $('ob-boot').checked) {
+      try { loginError = (await window.mindtrace.setDesktopPreference('login', true)).error; }
+      catch (_) { loginError = '未能设置登录自启，请在「设置 → 通用」重试。'; }
+    }
     await refreshState();
-    toast('欢迎使用知迹');
+    toast(loginError || '欢迎使用知迹', { type: loginError ? 'error' : 'success' });
     showView('dashboard');
   };
 
@@ -762,10 +767,8 @@ function bind() {
     toast(next ? '已暂停采集' : '已恢复采集');
   };
   $('btn-theme').onclick = () => {
-    const dark = document.body.getAttribute('data-theme') !== 'dark';
-    document.body.setAttribute('data-theme', dark ? 'dark' : 'light');
-    document.body.classList.toggle('theme-dark', dark);
-    window.mindtrace.setConfig({ theme: dark ? 'dark' : 'light' });
+    navigateTo('ai');
+    window.MTUX?.settingsTab('general');
     if (!$('view-dashboard').classList.contains('hidden')) loadDashboard();
   };
   $('btn-seed').onclick = async () => {
@@ -834,7 +837,6 @@ function bind() {
     const demoOn = !!$('demo-mode')?.checked;
     if (demoOn !== !!state.config.demoMode) await window.mindtrace.setDemoMode(demoOn);
     await window.mindtrace.setConfig({
-      startOnBoot: $('start-boot').checked,
       collectors: {
         window: $('c-window').checked,
         browser: $('c-browser').checked,
@@ -974,7 +976,7 @@ function bind() {
     { label: '暂停 / 恢复采集', kbd: 'Ctrl+Shift+M', run: () => $('btn-pause')?.click() },
     { label: '导出知识库（Markdown）', run: () => $('btn-export')?.click() },
     { label: '打开速记', run: () => { $('quick-note-modal')?.classList.remove('hidden'); $('qn-body')?.focus(); } },
-    { label: '切换深色 / 浅色主题', run: () => $('btn-theme')?.click() },
+    { label: '设置主题与桌面偏好', run: () => $('btn-theme')?.click() },
     { label: '清除最近 15 分钟数据', run: () => { showView('collect'); setTimeout(() => document.querySelector('[data-wipe="15"]')?.click(), 200); } },
     { label: '导出加密备份', run: () => { showView('ai'); setTimeout(() => window.MTUX?.settingsTab('data'), 50); } }
   ];
@@ -1096,7 +1098,8 @@ async function ask() {
   $('thinking')?.remove();
   if (!r.ok) {
     const needKey = /key|配置/i.test(r.error || '');
-    log.insertAdjacentHTML('beforeend', `<div class="bubble assistant error">${needKey ? '还没有配置 AI 模型，暂时无法生成回答。' : '回答生成失败：' + escapeHtml(r.error)}<br><button class="btn sm" onclick="document.querySelector('[data-view=ai]').click()">${needKey ? '去设置 AI 模型' : '打开设置检查'}</button></div>`);
+    log.insertAdjacentHTML('beforeend', `<div class="bubble assistant error">${needKey ? '还没有配置 AI 模型，暂时无法生成回答。' : '回答生成失败：' + escapeHtml(r.error)}<br><button class="btn sm">${needKey ? '去设置 AI 模型' : '打开设置检查'}</button></div>`);
+    log.lastElementChild.querySelector('button').onclick = () => { navigateTo('ai'); window.MTUX?.settingsTab('model'); };
   } else {
     const wrap = document.createElement('div');
     wrap.className = 'bubble assistant';
@@ -1108,12 +1111,15 @@ async function ask() {
 }
 
 (async function init() {
+  const appearance = window.matchMedia('(prefers-color-scheme: dark)');
+  const applyTheme = () => {
+    document.body.dataset.theme = appearance.matches ? 'dark' : 'light';
+    document.body.classList.toggle('theme-dark', appearance.matches);
+  };
+  appearance.addEventListener('change', applyTheme);
+  applyTheme();
   bind();
   await refreshState();
-  if (state.config.theme === 'dark') {
-    document.body.setAttribute('data-theme', 'dark');
-    document.body.classList.add('theme-dark');
-  }
   try {
     const ver = await window.mindtrace.getAppVersion?.();
     if (ver && $('app-version-label')) $('app-version-label').textContent = `v${ver} · Ctrl+Shift+M`;

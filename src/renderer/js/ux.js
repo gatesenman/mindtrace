@@ -58,10 +58,6 @@
     if (orig) b.onclick = async (e) => { busy(b, true); try { await orig.call(b, e); } finally { busy(b, false); } };
   });
 
-  /* ── 主题按钮：图标 ── */
-  const syncThemeIcon = () => { $('btn-theme').title = document.body.getAttribute('data-theme') === 'dark' ? '切换到浅色' : '切换到深色'; };
-  $('btn-theme').addEventListener('click', syncThemeIcon); syncThemeIcon();
-
   /* ── 暂停：带撤销 ── */
   const pause = $('btn-pause');
   if (pause) {
@@ -128,13 +124,62 @@
     if (msg) toast(msg, { type: 'success' });
     renderCollectors();
   }
-  ['shot-interval', 'idle-threshold', 'bl-apps', 'bl-sites', 'bl-keys', 'start-boot', 'demo-mode', 'expand-window-ocr', 'live-window-vision'].forEach(id => {
+  ['shot-interval', 'idle-threshold', 'bl-apps', 'bl-sites', 'bl-keys', 'demo-mode', 'expand-window-ocr', 'live-window-vision'].forEach(id => {
     const el = $(id); if (el) el.addEventListener('change', () => { clearTimeout(saveT); saveT = setTimeout(() => autosave('设置已自动保存'), 300); });
   });
 
+  const desktopControls = {
+    theme: $('desktop-theme'),
+    login: $('desktop-login'),
+    closeBehavior: $('desktop-close'),
+    desktopNotifications: $('desktop-notifications')
+  };
+  let desktopRequest = 0;
+  let desktopSaving = false;
+  async function loadDesktopPreferences() {
+    if (desktopSaving) return;
+    const request = ++desktopRequest;
+    try {
+      const p = await mt.getDesktopPreferences();
+      if (request !== desktopRequest) return;
+      desktopControls.theme.value = p.theme;
+      desktopControls.closeBehavior.value = p.closeBehavior;
+      desktopControls.desktopNotifications.checked = p.desktopNotifications;
+      desktopControls.login.checked = p.login.enabled;
+      for (const control of Object.values(desktopControls)) control.disabled = false;
+      desktopControls.login.disabled = !p.login.supported || p.login.unavailable === true;
+      $('desktop-login-hint').textContent = !p.login.supported ? '仅打包后的 Windows 和 macOS 版本支持。'
+        : p.login.unavailable ? '无法读取系统登录项，可从系统设置查看。'
+        : p.login.requiresApproval ? '请在 macOS 系统设置 → 登录项中批准知迹。'
+        : '不改变采集授权或暂停状态，也可随时从系统设置关闭。';
+    } catch (_) {
+      if (request === desktopRequest) toast('无法读取桌面偏好，请重新打开通用设置');
+    }
+  }
+  for (const [key, control] of Object.entries(desktopControls)) {
+    control.addEventListener('change', async () => {
+      if (desktopSaving) return;
+      const focused = document.activeElement === control;
+      const value = control.type === 'checkbox' ? control.checked : control.value;
+      desktopSaving = true;
+      ++desktopRequest;
+      for (const el of Object.values(desktopControls)) el.disabled = true;
+      let result;
+      try { result = await mt.setDesktopPreference(key, value); }
+      catch (_) { result = { ok: false, error: '无法保存桌面偏好' }; }
+      desktopSaving = false;
+      await loadDesktopPreferences();
+      if (focused && document.activeElement === document.body && currentTab === 'general' && document.body.dataset.view === 'ai') control.focus();
+      toast(result.ok ? '桌面偏好已更新' : result.error, { type: result.ok ? 'success' : 'error' });
+    });
+  }
+  window.addEventListener('focus', () => {
+    if (document.body.dataset.view === 'ai' && currentTab === 'general') loadDesktopPreferences();
+  });
+
   /* ── 设置：分区页签 ── */
-  const TABS = [['model', 'AI 模型'], ['usage', '隐私与用量'], ['integration', '外部 AI 接入'], ['data', '数据与备份'], ['about', '关于']];
-  let currentTab = 'model';
+  const TABS = [['general', '通用'], ['model', 'AI 模型'], ['usage', '隐私与用量'], ['integration', '外部 AI 接入'], ['data', '数据与备份'], ['about', '关于']];
+  let currentTab = 'general';
   (function buildTabs() {
     const view = $('view-ai'); if (!view) return;
     const bar = document.createElement('div');
@@ -154,7 +199,8 @@
     const tag = (el, k) => panels[k].appendChild(el);
     cards.forEach(card => {
       const h = (card.querySelector('h3, .group-title')?.textContent || '');
-      if (card.id === 'local-model-setup') tag(card, 'model');
+      if (card.id.startsWith('desktop-')) tag(card, 'general');
+      else if (card.id === 'local-model-setup') tag(card, 'model');
       else if (/用量|任务队列/.test(h)) tag(card, 'usage');
       else if (/备份/.test(h)) tag(card, 'data');
       else if (/MCP|集成/.test(h)) tag(card, 'integration');
@@ -187,8 +233,10 @@
     const view = $('view-ai');
     view.querySelectorAll('.subnav-item').forEach(b => { const on = b.dataset.stab === k; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1; });
     view.querySelectorAll('[data-stab-pane]').forEach(c => c.classList.toggle('hidden', c.dataset.stabPane !== k));
+    if (k === 'general') loadDesktopPreferences();
   }
   window.MTUX.settingsTab = settingsTab;
+  window.MTUX.refreshGeneralSettings = () => { if (currentTab === 'general') loadDesktopPreferences(); };
 
   const localStatus = $('local-vision-status');
   const localProgress = $('local-vision-progress');

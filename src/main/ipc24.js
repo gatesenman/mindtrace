@@ -33,7 +33,7 @@ function register(ctx) {
   const recallWin = require('./recallWindow');
   ipcMain.handle('r24-recall', (_e, { q } = {}) => require('../recall').recall(ctx.store, q || '', { limit: 8 }));
   ipcMain.handle('r24-recall-hide', () => { recallWin.hide(); return true; });
-  ipcMain.handle('r24-recall-toggle', () => { recallWin.toggle(getConfig()); return true; });
+  ipcMain.handle('r24-recall-toggle', () => { recallWin.toggle(); return true; });
   ipcMain.handle('r24-recall-open', async (_e, { url, path: p, inApp } = {}) => {
     const fs = require('fs');
     if (!inApp && url && /^https?:\/\//i.test(url)) { await shell.openExternal(url); recallWin.hide(); return { ok: true }; }

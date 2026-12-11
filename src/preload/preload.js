@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('mindtrace', {
 
   getState: () => ipcRenderer.invoke('get-state'),
   setConfig: (patch) => ipcRenderer.invoke('set-config', patch),
+  getDesktopPreferences: () => ipcRenderer.invoke('get-desktop-preferences'),
+  setDesktopPreference: (key, value) => ipcRenderer.invoke('set-desktop-preference', key, value),
   authorize: (ok, collectors) => ipcRenderer.invoke('authorize', ok, collectors),
   setPaused: (paused) => ipcRenderer.invoke('set-paused', paused),
   getTodayStats: () => ipcRenderer.invoke('get-today-stats'),

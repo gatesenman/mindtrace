@@ -592,9 +592,10 @@ async function testOnboarding() {
       return elements.get(id);
     };
     const authorization = [];
+    const login = [];
     const viewed = [];
     const mindtrace = {
-      getState: async () => ({ config }),
+      getState: async () => ({ config, loginSupported: choice !== 'next2-none' }),
       getPresets: async () => ({}),
       onStatus() {},
       setConfig: async patch => {
@@ -602,7 +603,8 @@ async function testOnboarding() {
           config[key] = value && typeof value === 'object' ? { ...config[key], ...value } : value;
         }
       },
-      authorize: async ok => { authorization.push(ok); config.authorized = ok; return { ok: true }; }
+      authorize: async ok => { authorization.push(ok); config.authorized = ok; return { ok: true }; },
+      setDesktopPreference: async (key, value) => { login.push([key, value]); return { ok: true }; }
     };
     const context = vm.createContext({
       document: { getElementById: $, querySelectorAll: () => [], addEventListener() {} },
@@ -610,10 +612,12 @@ async function testOnboarding() {
       viewed
     });
     vm.runInContext(script + '\nshowView = view => viewed.push(view); toast = () => {}; bind();', context);
+    await vm.runInContext('refreshState()', context);
     for (const id of Object.keys(config.collectors)) {
       $('ob-c-' + id).checked = choice === 'skip2' || (choice === 'next2-window' && id === 'window');
     }
     $('ob-start').checked = true;
+    $('ob-boot').checked = choice !== 'next2-window';
     $('ob-next1').onclick();
     $(choice === 'skip2' ? 'ob-skip2' : 'ob-next2').onclick();
     $('ob-skip3').onclick();
@@ -624,6 +628,7 @@ async function testOnboarding() {
     const optedIn = choice === 'next2-window';
     assert.equal(config.authorized, optedIn, choice);
     assert.deepEqual(authorization, optedIn ? [true] : [], choice);
+    assert.deepEqual(login, choice === 'skip2' ? [['login', true]] : [], choice);
     assert.deepEqual(config.collectors, { ...DEFAULTS.collectors, window: optedIn }, choice);
     if (!optedIn) {
       assert.equal($('status-text').textContent, '未授权采集', choice);
