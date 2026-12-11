@@ -30,6 +30,7 @@ const v23 = {
 const { installProcessHandlers, appendLog, getLogPath, initLogger, readLogTail } = require('./logger');
 const localStorage = require('../privacy/localStorage');
 const collection = require('../privacy/collectionSession');
+const calendarFeed = require('../calendar/feed');
 
 let mainWindow = null;
 let tray = null;
@@ -811,15 +812,24 @@ function registerV23Ipc() {
     if (r.canceled) return { ok: false };
     fs.writeFileSync(r.filePath, v23.calendar.exportIcs()); return { ok: true, path: r.filePath };
   });
-  h('v23-calendar-feed', () => {
-    config.calendar = config.calendar || {};
-    if (!config.calendar.feedBearerToken) {
+  h('v23-calendar-feed', (_e, { includeBearer = false } = {}) => {
+    if (!includeBearer) return calendarFeed.settings(config);
+    if (!config.calendar?.feedBearerToken) {
+      config.calendar = config.calendar || {};
       config.calendar.feedBearerToken = crypto.randomUUID().replace(/-/g, '');
       delete config.calendar.feedToken;
       saveConfig(config);
     }
-    return { url: `http://127.0.0.1:${config.api?.port || 17321}/calendar/feed.ics`, token: config.calendar.feedBearerToken, apiEnabled: !!config.api?.enabled };
+    return { token: config.calendar.feedBearerToken };
   });
+  const updateCalendarFeedLink = (enabled, rotate) => {
+    const next = calendarFeed.configureLink(config, enabled, rotate);
+    saveConfig(next);
+    config = next;
+    return calendarFeed.settings(config);
+  };
+  h('v23-calendar-feed-link-enabled', (_e, enabled) => updateCalendarFeedLink(enabled, false));
+  h('v23-calendar-feed-rotate', () => updateCalendarFeedLink(config.calendar?.feedLinkEnabled, true));
   // 待处理
   h('v23-inbox', () => v23.inbox.list().map(i => ({ ...i, demo: v23.demo.isDemo({ memory: 'memories', calendar: 'calendar_events', calendar_change: 'calendar_events', merge: 'merge_suggestions', conflict: 'claims' }[i.type], i.id) || (i.type === 'conflict' && v23.demo.isDemo('claims', i.id)) })));
   h('v23-inbox-counts', () => v23.inbox.counts());
@@ -858,7 +868,7 @@ function registerIpc() {
     config: {
       ...config,
       ai: { ...config.ai, apiKey: config.ai.apiKey ? '••••' + config.ai.apiKey.slice(-4) : '' },
-      calendar: { ...config.calendar, feedToken: undefined, feedBearerToken: undefined }
+      calendar: { ...config.calendar, feedToken: undefined, feedBearerToken: undefined, feedLinkToken: undefined }
     },
     configRawKeySet: !!config.ai.apiKey,
     platform: process.platform,

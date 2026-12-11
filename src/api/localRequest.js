@@ -1,10 +1,13 @@
 const { createHash, timingSafeEqual } = require('crypto');
 
-function tokenMatches(header, token) {
-  if (typeof token !== 'string' || !token || typeof header !== 'string') return false;
-  const supplied = header.startsWith('Bearer ') ? header.slice(7) : header;
+function secretMatches(supplied, token) {
+  if (typeof token !== 'string' || !token || typeof supplied !== 'string') return false;
   const digest = value => createHash('sha256').update(value).digest();
   return timingSafeEqual(digest(supplied), digest(token));
+}
+
+function tokenMatches(header, token) {
+  return typeof header === 'string' && secretMatches(header.startsWith('Bearer ') ? header.slice(7) : header, token);
 }
 
 function requestUrl(req, port) {
@@ -20,4 +23,4 @@ function requestUrl(req, port) {
   } catch (_) { return null; }
 }
 
-module.exports = { tokenMatches, requestUrl };
+module.exports = { secretMatches, tokenMatches, requestUrl };

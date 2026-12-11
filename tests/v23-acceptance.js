@@ -245,16 +245,50 @@ app.whenReady().then(async () => {
     const apiPort = 17399;
     const api = require('../src/api/server');
     const mcp = require('../src/mcp/server');
-    const localCfg = { authorized: true, privacy: { paused: false }, api: { enabled: true, port: apiPort, token: 'apitok' }, calendar: { feedBearerToken: 'feed-ok' } };
+    const feed = require('../src/calendar/feed');
+    let localCfg = { authorized: true, privacy: { paused: false }, api: { enabled: true, port: apiPort, token: 'apitok' }, calendar: { feedBearerToken: 'feed-ok' } };
     api.start({ getConfig: () => localCfg });
     mcp.start({ getConfig: () => localCfg });
     await new Promise(r => setTimeout(r, 300));
     const feedUrl = `http://127.0.0.1:${apiPort}/calendar/feed.ics`;
+    const sensitiveEvent = calendar.create({ title: '公开标题', notes: '验证码：884512', start_at: ANCHOR });
+    const privateSource = act({ ts: ANCHOR, title: '保密来源', text: '私密记录', meta: { privacy: 'private' } });
+    const privateEvent = calendar.create({ title: '一般安排', start_at: ANCHOR }, { by: 'user', ctx: { eventIds: [privateSource] } });
+    const proposedEvent = calendar.create({ title: '待确认安排', start_at: ANCHOR, status: 'proposed' });
     const bad = await get(feedUrl, { Authorization: 'Bearer nope' });
     const good = await get(feedUrl, { Authorization: 'Bearer feed-ok' });
     pass('CAL-T18 feed.ics 错误 token → 401；正确 → VCALENDAR', bad.status === 401 && good.status === 200 && good.body.startsWith('BEGIN:VCALENDAR') && good.body.includes('BEGIN:VEVENT'), `${bad.status}/${good.status}`);
     const query = await get(feedUrl + '?token=feed-ok');
     pass('Calendar feed rejects URL credentials and prevents caching', query.status === 401 && good.headers['cache-control'] === 'no-store');
+    localCfg = feed.configureLink(localCfg, true);
+    const link = feed.settings(localCfg).link;
+    const linked = await get(link);
+    const apiTokenInUrl = await get(feedUrl + '?token=apitok');
+    const headerTokenInUrl = await get(feedUrl + '?token=feed-ok');
+    const tokenOnApi = await get(`http://127.0.0.1:${apiPort}/health` + new URL(link).search, { Authorization: 'Bearer ' + localCfg.calendar.feedLinkToken });
+    const postFeed = await new Promise(resolve => http.request(link, { method: 'POST' }, r => { r.resume(); resolve(r.statusCode); }).end());
+    pass('Opt-in URL credentials only authorize read-only calendar access',
+      linked.status === 200 && linked.body === good.body && apiTokenInUrl.status === 401 &&
+      headerTokenInUrl.status === 401 && tokenOnApi.status === 401 && postFeed === 401);
+    pass('Subscribed calendar omits private, sensitive, and proposed entries',
+      linked.status === 200 && [sensitiveEvent, privateEvent, proposedEvent].every(id => !linked.body.includes(id + '@mindtrace.local')) &&
+      [sensitiveEvent, privateEvent].every(id => calendar.exportIcs().includes(id + '@mindtrace.local')));
+    localCfg.privacy.paused = true;
+    const pausedLink = await get(link);
+    localCfg.privacy.paused = false;
+    localCfg.authorized = false;
+    const revokedLink = await get(link);
+    localCfg.authorized = true;
+    pass('Calendar link respects pause and revocation', pausedLink.status === 403 && revokedLink.status === 403);
+    localCfg = feed.configureLink(localCfg, true, true);
+    const nextLink = feed.settings(localCfg).link;
+    const old = await get(link);
+    const fresh = await get(nextLink);
+    localCfg = feed.configureLink(localCfg, false);
+    const disabled = await get(nextLink);
+    const unchangedHeader = await get(feedUrl, { Authorization: 'Bearer feed-ok' });
+    pass('Calendar link rotation and disabling revoke old URLs without changing header access',
+      old.status === 401 && fresh.status === 200 && disabled.status === 401 && unchangedHeader.status === 200 && !feed.settings(localCfg).link);
     const endpoints = [`http://127.0.0.1:${apiPort}/health`, `http://127.0.0.1:${apiPort + 1}/mcp/tools`];
     const auth = { Authorization: 'Bearer apitok' };
     for (const [i, endpoint] of endpoints.entries()) {

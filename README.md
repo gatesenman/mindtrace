@@ -76,7 +76,7 @@ MindTrace encrypts its local database, screenshots, settings, and crash log with
 
 Local-only mode is enabled by default, including after migration from plaintext settings. Re-enable remote AI in **Settings → Models and budget** if needed. Remote models require HTTPS, and remote screenshot recognition has its own opt-in.
 
-The local API and MCP integration are off by default. When enabled, they require a token, reject browser origins, and serve data only over loopback while collection is authorized and not paused. Only connect clients you trust: they may keep their own copies. Calendar subscriptions now use a separate `Authorization: Bearer …` header instead of a token in the URL. If your client cannot set headers, export and import an `.ics` file manually.
+The local API and MCP integration are off by default. When enabled, they require a token, reject browser origins, and serve data only over loopback while collection is authorized and not paused. Only connect clients you trust: they may keep their own copies. Calendar subscriptions use a separate `Authorization: Bearer …` header by default. If your local calendar client cannot set headers, you can opt into a read-only subscription link in **Calendar → Subscription and export**, or export an `.ics` file manually. Calendar apps may save or sync the token in the link. Turning off link access or regenerating the link revokes the old URL without changing header access.
 
 ## Backup and restore
 

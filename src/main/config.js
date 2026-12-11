@@ -70,6 +70,9 @@ const DEFAULTS = {
     port: 17321,
     token: ''
   },
+  calendar: {
+    feedLinkEnabled: false
+  },
   export: {
     vaultPath: ''
   }

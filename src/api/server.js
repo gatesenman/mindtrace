@@ -2,7 +2,7 @@ const http = require('http');
 const store = require('../main/store');
 const summarizer = require('../ai/summarizer');
 const collection = require('../privacy/collectionSession');
-const { tokenMatches, requestUrl } = require('./localRequest');
+const { secretMatches, tokenMatches, requestUrl } = require('./localRequest');
 
 let server = null;
 let getConfig = () => ({});
@@ -41,7 +41,9 @@ function start(opts = {}) {
     const cfgNow = getConfig();
     const feed = req.method === 'GET' && url.pathname === '/calendar/feed.ics';
     const token = feed ? cfgNow.calendar?.feedBearerToken : cfgNow.api?.token;
-    if (!tokenMatches(req.headers.authorization, token)) return json(res, 401, { error: 'unauthorized' });
+    const linkOk = feed && cfgNow.calendar?.feedLinkEnabled === true &&
+      secretMatches(url.searchParams.get('token'), cfgNow.calendar.feedLinkToken);
+    if (!linkOk && !tokenMatches(req.headers.authorization, token)) return json(res, 401, { error: 'unauthorized' });
 
     const session = collection.begin(getConfig);
     const active = () => getConfig().api?.enabled && session.active();
@@ -49,8 +51,8 @@ function start(opts = {}) {
     if (!active()) return inactive();
     try {
       if (feed) {
-        const ics = require('../calendar').exportIcs({ includeProposed: false });
-        res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' });
+        const ics = require('../calendar').exportIcs({ subscriptionConfig: cfgNow });
+        res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
         return res.end(ics);
       }
       if (req.method === 'GET' && url.pathname === '/health') {
