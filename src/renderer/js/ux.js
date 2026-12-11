@@ -28,14 +28,6 @@
     b.textContent = c.pending; b.classList.toggle('hidden', !c.pending);
   }
 
-  /* ── 快捷键：Ctrl+1…7 切换页面 ── */
-  const ORDER = ['dashboard', 'timeline', 'wiki', 'memory', 'knowledge', 'chat', 'insights'];
-  window.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && /^[1-7]$/.test(e.key)) {
-      e.preventDefault(); showView(ORDER[Number(e.key) - 1]);
-    }
-  });
-
   /* ── 页头新增操作 ── */
   $('btn-h-wiki-day').onclick = async (e) => {
     const b = e.currentTarget; busy(b, true);
@@ -66,16 +58,12 @@
     if (orig) b.onclick = async (e) => { busy(b, true); try { await orig.call(b, e); } finally { busy(b, false); } };
   });
 
-  /* ── 主题按钮：图标 ── */
-  const syncThemeIcon = () => { $('btn-theme').title = document.body.getAttribute('data-theme') === 'dark' ? '切换到浅色' : '切换到深色'; };
-  $('btn-theme').addEventListener('click', syncThemeIcon); syncThemeIcon();
-
   /* ── 暂停：带撤销 ── */
   const pause = $('btn-pause');
   if (pause) {
     const orig = pause.onclick;
     pause.onclick = async (e) => {
-      if (pause.dataset.mode === 'setup') { showView('collect'); return; }
+      if (pause.dataset.mode === 'setup') { await orig.call(pause, e); return; }
       const wasPaused = !!state?.config?.privacy?.paused;
       await orig.call(pause, e);
       if (!wasPaused) toast('已暂停采集', { type: 'info', action: { label: '撤销', run: async () => { await mt.setPaused(false); await refreshState(); toast('已恢复采集', { type: 'success' }); } } });
@@ -85,7 +73,7 @@
   /* ── 采集中心：单表 + 行内开关 + 自动保存 ── */
   const COLLECTORS = [
     ['window', '窗口与应用时间线', '前台应用、窗口标题、停留时长与 AFK'],
-    ['browser', '浏览器历史', 'Chrome / Edge 多配置档（只读副本）'],
+    ['browser', '浏览器历史', '在内存读取受支持的浏览器配置档'],
     ['documents', '文档与笔记', '关注文件夹中新建或修改的文档'],
     ['clipboard', '剪贴板文本', '文本与链接，自动脱敏'],
     ['notes', '笔记目录与速记', 'Obsidian / Markdown 笔记目录'],
@@ -93,7 +81,8 @@
     ['downloads', '下载文件夹', '新下载文件的文本摘录'],
     ['files', '最近打开的文件', '系统最近文档列表'],
     ['uia', '前台窗口可读文本（UIA）', 'UI Automation 读取可见文字，建议慎开'],
-    ['screenshots', '定时截屏 + 识图', '用于微信等不便读库的软件；需视觉模型']
+    ['screenshots', '前台截图与识别', '只记录匹配的前台窗口；名单内可保存加密截图'],
+    ['context', '系统上下文', '空闲、电源和在线状态，仅为记录添加标记']
   ];
   const ST = { ok: ['运行中', 'ok'], error: ['异常', 'err'], off: ['已关闭', 'flat'], idle: ['待机', 'flat'] };
   // 把间隔/空闲两个字段移进采集器卡，隐藏重复的复选框分组
@@ -104,17 +93,17 @@
     const priv = $('bl-apps')?.closest('.settings-group');
     if (priv && grp) { grp.parentElement.classList.remove('two'); }
     $('btn-save-collect')?.classList.add('hidden');
-    $('btn-capture2').onclick = () => $('btn-capture')?.click();
   })();
   async function renderCollectors() {
     const rows = await mt.getCollectorStatus();
     const byId = Object.fromEntries(rows.map(r => [r.id, r]));
     const cfg = state?.config?.collectors || {};
+    const focused = document.activeElement?.dataset.col;
     $('collector-table').innerHTML = COLLECTORS.map(([id, name, desc]) => {
       const on = !!cfg[id]; const r = byId[id];
       const [txt, cls] = on ? (ST[r?.status] || ['已开启', 'info']) : ['已关闭', 'flat'];
       return `<tr><td><b>${esc(name)}</b><div class="tiny muted">${esc(desc)}</div>${on && r?.lastError ? `<div class="tiny err-text">${esc(r.lastError)}</div>` : ''}</td>
-        <td class="nowrap"><span class="status-dot ${cls}"></span>${txt}${on && r?.lastOkAt ? `<div class="tiny muted">最近 ${hm(r.lastOkAt)}</div>` : ''}</td>
+        <td><span class="status-dot ${cls}"></span>${txt}${on && r?.lastOkAt ? `<div class="tiny muted">${esc(r.message || '')} · ${hm(r.lastOkAt)}</div>` : ''}</td>
         <td class="num">${on && r ? (r.todayCount || 0) : '—'}</td>
         <td><label class="toggle" title="${on ? '关闭' : '开启'}${esc(name)}"><input type="checkbox" data-col="${id}" ${on ? 'checked' : ''} aria-label="${esc(name)}"><span></span></label></td></tr>`;
     }).join('');
@@ -123,6 +112,7 @@
       const name = COLLECTORS.find(c => c[0] === cb.dataset.col)[1];
       autosave(`已${cb.checked ? '开启' : '关闭'}${name}`);
     });
+    if (focused) $('collector-table').querySelector(`[data-col="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
   let saveT = null;
   async function autosave(msg) {
@@ -134,30 +124,92 @@
     if (msg) toast(msg, { type: 'success' });
     renderCollectors();
   }
-  ['shot-interval', 'idle-threshold', 'bl-apps', 'bl-sites', 'bl-keys', 'start-boot', 'demo-mode'].forEach(id => {
+  ['shot-interval', 'idle-threshold', 'bl-apps', 'bl-sites', 'bl-keys', 'demo-mode', 'expand-window-ocr', 'live-window-vision'].forEach(id => {
     const el = $(id); if (el) el.addEventListener('change', () => { clearTimeout(saveT); saveT = setTimeout(() => autosave('设置已自动保存'), 300); });
   });
 
+  const desktopControls = {
+    theme: $('desktop-theme'),
+    login: $('desktop-login'),
+    closeBehavior: $('desktop-close'),
+    desktopNotifications: $('desktop-notifications')
+  };
+  let desktopRequest = 0;
+  let desktopSaving = false;
+  async function loadDesktopPreferences() {
+    if (desktopSaving) return;
+    const request = ++desktopRequest;
+    try {
+      const p = await mt.getDesktopPreferences();
+      if (request !== desktopRequest) return;
+      desktopControls.theme.value = p.theme;
+      desktopControls.closeBehavior.value = p.closeBehavior;
+      desktopControls.desktopNotifications.checked = p.desktopNotifications;
+      desktopControls.login.checked = p.login.enabled;
+      for (const control of Object.values(desktopControls)) control.disabled = false;
+      desktopControls.login.disabled = !p.login.supported || p.login.unavailable === true;
+      $('desktop-login-hint').textContent = !p.login.supported ? '仅打包后的 Windows 和 macOS 版本支持。'
+        : p.login.unavailable ? '无法读取系统登录项，可从系统设置查看。'
+        : p.login.requiresApproval ? '请在 macOS 系统设置 → 登录项中批准知迹。'
+        : '不改变采集授权或暂停状态，也可随时从系统设置关闭。';
+    } catch (_) {
+      if (request === desktopRequest) toast('无法读取桌面偏好，请重新打开通用设置');
+    }
+  }
+  for (const [key, control] of Object.entries(desktopControls)) {
+    control.addEventListener('change', async () => {
+      if (desktopSaving) return;
+      const focused = document.activeElement === control;
+      const value = control.type === 'checkbox' ? control.checked : control.value;
+      desktopSaving = true;
+      ++desktopRequest;
+      for (const el of Object.values(desktopControls)) el.disabled = true;
+      let result;
+      try { result = await mt.setDesktopPreference(key, value); }
+      catch (_) { result = { ok: false, error: '无法保存桌面偏好' }; }
+      desktopSaving = false;
+      await loadDesktopPreferences();
+      if (focused && document.activeElement === document.body && currentTab === 'general' && document.body.dataset.view === 'ai') control.focus();
+      toast(result.ok ? '桌面偏好已更新' : result.error, { type: result.ok ? 'success' : 'error' });
+    });
+  }
+  window.addEventListener('focus', () => {
+    if (document.body.dataset.view === 'ai' && currentTab === 'general') loadDesktopPreferences();
+  });
+
   /* ── 设置：分区页签 ── */
-  const TABS = [['model', 'AI 模型'], ['usage', '用量与任务'], ['integration', 'API 与 MCP'], ['data', '数据与备份'], ['about', '关于']];
-  let currentTab = 'model';
+  const TABS = [['general', '通用'], ['model', 'AI 模型'], ['usage', '隐私与用量'], ['integration', '外部 AI 接入'], ['data', '数据与备份'], ['about', '关于']];
+  let currentTab = 'general';
   (function buildTabs() {
     const view = $('view-ai'); if (!view) return;
     const bar = document.createElement('div');
     bar.className = 'subnav'; bar.setAttribute('role', 'tablist');
-    bar.innerHTML = TABS.map(([k, l]) => `<button type="button" role="tab" class="subnav-item" data-stab="${k}">${l}</button>`).join('');
+    bar.setAttribute('aria-label', '设置分类');
+    bar.innerHTML = TABS.map(([k, l]) => `<button type="button" role="tab" class="subnav-item" data-stab="${k}" id="tab-${k}" aria-controls="panel-${k}">${l}</button>`).join('');
     view.prepend(bar);
-    const tag = (el, k) => { if (el) el.dataset.stabPane = k; };
-    view.querySelectorAll(':scope > .card, :scope > .grid > .card').forEach(card => {
+    const cards = view.querySelectorAll(':scope > .card, :scope > .grid > .card');
+    const panels = {};
+    TABS.forEach(([k]) => {
+      const p = document.createElement('div');
+      p.className = 'settings-pane grid'; p.id = `panel-${k}`;
+      p.setAttribute('role', 'tabpanel'); p.setAttribute('aria-labelledby', `tab-${k}`);
+      p.tabIndex = 0; p.dataset.stabPane = k;
+      view.appendChild(p); panels[k] = p;
+    });
+    const tag = (el, k) => panels[k].appendChild(el);
+    cards.forEach(card => {
       const h = (card.querySelector('h3, .group-title')?.textContent || '');
-      if (/用量|任务队列/.test(h)) tag(card, 'usage');
+      if (card.id.startsWith('desktop-')) tag(card, 'general');
+      else if (card.id === 'local-model-setup') tag(card, 'model');
+      else if (/用量|任务队列/.test(h)) tag(card, 'usage');
       else if (/备份/.test(h)) tag(card, 'data');
       else if (/MCP|集成/.test(h)) tag(card, 'integration');
       else if (/关于/.test(h)) tag(card, 'about');
       else tag(card, 'model');
     });
     // 将「体验示例数据」开关复制到关于页
-    const about = view.querySelector('[data-stab-pane="about"]');
+    view.querySelectorAll(':scope > .grid:not([data-stab-pane])').forEach(g => { if (!g.childElementCount) g.remove(); });
+    const about = panels.about.querySelector('.card');
     if (about) {
       const row = document.createElement('div'); row.className = 'row-btns'; row.style.marginTop = '12px';
       row.innerHTML = '<button class="btn" id="btn-seed-about">体验 / 关闭示例数据</button><button class="btn ghost" id="btn-diag-about">导出诊断包</button>';
@@ -165,16 +217,90 @@
       $('btn-seed-about').onclick = () => $('btn-seed').click();
       $('btn-diag-about').onclick = () => $('btn-diag').click();
     }
-    bar.querySelectorAll('[data-stab]').forEach(b => b.onclick = () => settingsTab(b.dataset.stab));
+    const tabs = [...bar.querySelectorAll('[data-stab]')];
+    tabs.forEach((b, i) => {
+      b.onclick = () => settingsTab(b.dataset.stab);
+      b.onkeydown = e => {
+        const next = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
+        if (next === undefined) return;
+        e.preventDefault(); tabs[next].click(); tabs[next].focus();
+      };
+    });
+    settingsTab(currentTab);
   })();
   function settingsTab(k) {
     currentTab = k;
     const view = $('view-ai');
-    view.querySelectorAll('.subnav-item').forEach(b => { const on = b.dataset.stab === k; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
+    view.querySelectorAll('.subnav-item').forEach(b => { const on = b.dataset.stab === k; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1; });
     view.querySelectorAll('[data-stab-pane]').forEach(c => c.classList.toggle('hidden', c.dataset.stabPane !== k));
-    view.querySelectorAll(':scope > .grid').forEach(g => { const vis = [...g.children].filter(c => !c.classList.contains('hidden')).length; g.classList.toggle('hidden', !vis); g.classList.toggle('single', vis === 1); });
+    if (k === 'general') loadDesktopPreferences();
   }
   window.MTUX.settingsTab = settingsTab;
+  window.MTUX.refreshGeneralSettings = () => { if (currentTab === 'general') loadDesktopPreferences(); };
+
+  const localStatus = $('local-vision-status');
+  const localProgress = $('local-vision-progress');
+  let installedModel;
+  let downloading = false;
+  function localControls(busy, ready = {}) {
+    $('btn-local-check').disabled = busy;
+    $('btn-local-pull').disabled = busy || !ready.running || ready.installed;
+    $('btn-local-test').disabled = busy || !ready.installed;
+    $('btn-local-use').disabled = busy || !ready.installed;
+  }
+  async function checkLocalModel(message) {
+    localControls(true);
+    try {
+      const r = await mt.localVisionStatus();
+      if (!r.ok) throw new Error(r.error);
+      installedModel = r.installed ? r.model : null;
+      $('btn-local-install').classList.toggle('hidden', !r.windows);
+      localStatus.textContent = message || (!r.running ? '未检测到 Ollama。安装并启动后重新检测。' : r.installed ? `${r.model} 已安装。可用测试图验证。` : 'Ollama 正在运行，尚未下载模型。');
+      localControls(false, r);
+    } catch (_) { localStatus.textContent = '检测失败，请重试。'; localControls(false); }
+  }
+  $('btn-open-local-model').onclick = () => { navigateTo('ai'); settingsTab('model'); localStatus.scrollIntoView({ block: 'nearest' }); };
+  $('btn-local-check').onclick = () => checkLocalModel();
+  $('btn-local-install').onclick = async () => {
+    try { if (!(await mt.localVisionInstallPage()).ok) throw new Error(); }
+    catch (_) { toast('无法打开 Ollama 官方安装页'); }
+  };
+  $('btn-local-pull').onclick = async () => {
+    if (!confirm('通过本机 Ollama 联网下载模型（约 3.4 GB）？不会发送画面或知识库数据。')) return;
+    localControls(true); downloading = true;
+    localProgress.removeAttribute('value'); localProgress.classList.remove('hidden');
+    $('btn-local-cancel').classList.remove('hidden');
+    localStatus.textContent = '正在准备模型下载…';
+    let message;
+    try {
+      const r = await mt.localVisionPull();
+      message = r.ok ? '模型已下载。可用测试图验证。' : r.cancelled ? '已取消等待下载。Ollama 可能继续处理后台任务。' : r.error;
+    } catch (_) { message = '模型下载失败，请重试。'; }
+    downloading = false;
+    localProgress.classList.add('hidden'); $('btn-local-cancel').classList.add('hidden');
+    await checkLocalModel(message);
+  };
+  $('btn-local-cancel').onclick = () => mt.localVisionCancel();
+  mt.onLocalVisionProgress(p => {
+    if (!downloading) return;
+    if (p.percent != null) localProgress.value = p.percent; else localProgress.removeAttribute('value');
+    localStatus.textContent = p.phase === 'download' ? '正在逐个下载模型文件…' : '正在验证模型文件…';
+  });
+  $('btn-local-test').onclick = async () => {
+    localControls(true); localStatus.textContent = '正在用生成的红色测试图验证模型…';
+    let message;
+    try {
+      const r = await mt.localVisionTest();
+      message = r.ok ? (r.recognized ? '测试通过：模型认出了红色。' : `模型有响应，但未识别为红色：${r.description}`) : r.error;
+    } catch (_) { message = '模型测试失败，请重试。'; }
+    await checkLocalModel(message);
+  };
+  $('btn-local-use').onclick = async () => {
+    if (!installedModel || !confirm('将知识库问答和摘要切换到本机 Ollama？已保存的远程 API 密钥将被清除。')) return;
+    await mt.setConfig({ ai: { provider: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: installedModel, visionModel: installedModel, apiKey: '' } });
+    await refreshState();
+    toast('已切换到本机模型');
+  };
 
   /* ── 引导：预设 + Key 为空时禁用测试连接 ── */
   const PRESETS = { light: ['window', 'browser'], recommended: ['window', 'browser', 'documents', 'files', 'uia', 'ide', 'downloads'], full: ['window', 'browser', 'documents', 'files', 'uia', 'ide', 'downloads', 'clipboard', 'screenshots'] };

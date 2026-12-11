@@ -7,6 +7,11 @@
 }
 .c-code { --tc: var(--tc-code); } .c-doc { --tc: var(--tc-doc); } .c-web { --tc: var(--tc-web); }
 .c-comm { --tc: var(--tc-comm); } .c-meet { --tc: var(--tc-meet); } .c-other { --tc: var(--tc-other); }
+.timeline-controls { display: grid; gap: 12px; }
+.timeline-controls #tl-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.timeline-options { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+#timeline-list .rollup-card { display: block; width: 100%; text-align: start; color: var(--text); }
+#timeline-list .rollup-card .preview { display: block; margin-top: 4px; }
 
 .tlf-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; align-items: start; }
 .tlf-wrap.open { grid-template-columns: minmax(0, 1fr) minmax(320px, 380px); }

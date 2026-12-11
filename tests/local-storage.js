@@ -120,6 +120,7 @@ async function testCollectors(dir) {
 
   let requested = 0;
   let sourceId = 'window:9:0';
+  let frame = PNG;
   let waitForSources;
   const normal = { app: 'Editor', process: 'editor', title: 'Project notes', wid: '42' };
   let foreground = normal;
@@ -134,7 +135,7 @@ async function testCollectors(dir) {
       requested++;
       assert.deepEqual(types, ['window']);
       if (waitForSources) await waitForSources();
-      return [{ id: sourceId, name: normal.title, thumbnail: { isEmpty: () => false, toPNG: () => PNG } }];
+      return [{ id: sourceId, name: foreground.title, thumbnail: { isEmpty: () => false, toPNG: () => frame } }];
     } },
   });
 
@@ -221,6 +222,80 @@ async function testCollectors(dir) {
       ocr.supported = originalSupported;
       ocr.recognize = originalRecognize;
     }
+
+    const vision = require('../src/ai/localVision');
+    const originalDescribe = vision.describe;
+    let ocrText = 'Independent desktop project context';
+    let description = 'Editing the quarter planning document';
+    let asked = 0;
+    try {
+      ocr.supported = () => true;
+      ocr.recognize = async () => ({ ok: true, text: ocrText });
+      vision.describe = async () => { asked++; return description; };
+      cfg.privacy.onlyScreenshotApps = ['WeChat'];
+      delete cfg.privacy.ocrEngine;
+      const imageCount = () => store.get('SELECT count(*) AS n FROM screenshots').n;
+      const initial = imageCount();
+      assert.equal(await capture.capture(true), null, 'non-allowlisted windows are opt-in');
+      cfg.privacy.expandWindowOcr = true;
+      const text = await capture.capture(true);
+      assert.equal(text.textOnly, true);
+      assert.deepEqual(store.get('SELECT content, file_path FROM activities WHERE id=?', [text.id]),
+        { content: ocrText, file_path: null });
+      assert.equal(imageCount(), initial);
+      assert.equal(asked, 0, 'expanded OCR never calls vision');
+
+      cfg.privacy.liveWindowVision = true;
+      foreground = { ...normal, app: 'Chrome', process: 'chrome', title: 'Project notes - Google Chrome' };
+      assert.equal(await capture.capture(true), null, 'do not infer on browsers without a trusted site URL');
+      foreground = normal;
+      cfg.privacy.rules = [{ match: 'editor', scope: 'app', mode: 'title' }];
+      assert.equal(await capture.capture(true), null, 'title-only apps must not send pixel data to the model');
+      cfg.privacy.rules = [];
+      ocrText = '验证码：301234';
+      assert.equal(await capture.capture(true), null);
+      assert.equal(asked, 0, 'privacy screening precedes local visual inference');
+      ocrText = 'Reviewed initiative briefing';
+      frame = Buffer.concat([PNG, Buffer.from('second frame')]);
+      description = '验证码：701234';
+      assert.equal(await capture.capture(true), null, 'do not store sensitive model output');
+      assert.equal(await capture.capture(true), null);
+      assert.equal(asked, 1, 'do not repeat inference for a rejected description on the same frame');
+      frame = Buffer.concat([PNG, Buffer.from('third frame')]);
+      description = 'Editing the quarter planning document';
+      const live = await capture.capture(true);
+      assert.equal(live.textOnly, true);
+      assert.deepEqual(store.get('SELECT content, file_path FROM activities WHERE id=?', [live.id]),
+        { content: description, file_path: null });
+      assert.equal(imageCount(), initial);
+      assert.equal(await capture.capture(true), null);
+      assert.equal(asked, 2, 'unchanged frames are not sent again');
+
+      frame = Buffer.concat([PNG, Buffer.from('changed frame')]);
+      let finishVision;
+      let seenSignal;
+      let started;
+      const awaitingVision = new Promise(resolve => { started = resolve; });
+      vision.describe = (_image, { signal }) => {
+        seenSignal = signal;
+        started();
+        return new Promise(resolve => { finishVision = resolve; });
+      };
+      const pendingVision = capture.capture(true);
+      await awaitingVision;
+      assert.equal(await capture.capture(true), null, 'only one frame can be processed at a time');
+      cfg.privacy.paused = true;
+      workerHost.stop({ discard: true });
+      cfg.privacy.paused = false;
+      assert.equal(seenSignal.aborted, true);
+      finishVision('Late result must not enter the knowledge base');
+      assert.equal(await pendingVision, null);
+      assert.equal(store.searchFts('Late result', 10).length, 0);
+    } finally {
+      ocr.supported = originalSupported;
+      ocr.recognize = originalRecognize;
+      vision.describe = originalDescribe;
+    }
   } finally {
     if (originalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = originalAppData;
@@ -229,7 +304,7 @@ async function testCollectors(dir) {
     tracker.getIdleSeconds = originalIdle;
     store.closeStore();
   }
-  console.log('PASS collection authorization, pause, sensitive filters and foreground-only capture');
+  console.log('PASS collection authorization, pause, sensitive filters, foreground-only capture and local visual inference');
 }
 
 async function testInterruptedCollection(dir) {
@@ -509,7 +584,7 @@ async function testOnboarding() {
     const $ = id => {
       if (!elements.has(id)) {
         const classes = new Set();
-        elements.set(id, { dataset: {}, children: [], addEventListener() {}, classList: {
+      elements.set(id, { dataset: {}, children: [], addEventListener() {}, setAttribute(name, value) { this[name] = value; }, classList: {
           add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name),
           toggle(name, on) { if (on) classes.add(name); else classes.delete(name); }
         } });
@@ -517,9 +592,10 @@ async function testOnboarding() {
       return elements.get(id);
     };
     const authorization = [];
+    const login = [];
     const viewed = [];
     const mindtrace = {
-      getState: async () => ({ config }),
+      getState: async () => ({ config, loginSupported: choice !== 'next2-none' }),
       getPresets: async () => ({}),
       onStatus() {},
       setConfig: async patch => {
@@ -527,18 +603,21 @@ async function testOnboarding() {
           config[key] = value && typeof value === 'object' ? { ...config[key], ...value } : value;
         }
       },
-      authorize: async ok => { authorization.push(ok); config.authorized = ok; return { ok: true }; }
+      authorize: async ok => { authorization.push(ok); config.authorized = ok; return { ok: true }; },
+      setDesktopPreference: async (key, value) => { login.push([key, value]); return { ok: true }; }
     };
     const context = vm.createContext({
       document: { getElementById: $, querySelectorAll: () => [], addEventListener() {} },
       window: { mindtrace, addEventListener() {} },
       viewed
     });
-    vm.runInContext(script + '\nshowView = view => viewed.push(view); toast = () => {}; bind();', context);
+    vm.runInContext(script + '\nshowView = navigateTo = view => viewed.push(view); toast = () => {}; bind();', context);
+    await vm.runInContext('refreshState()', context);
     for (const id of Object.keys(config.collectors)) {
       $('ob-c-' + id).checked = choice === 'skip2' || (choice === 'next2-window' && id === 'window');
     }
     $('ob-start').checked = true;
+    $('ob-boot').checked = choice !== 'next2-window';
     $('ob-next1').onclick();
     $(choice === 'skip2' ? 'ob-skip2' : 'ob-next2').onclick();
     $('ob-skip3').onclick();
@@ -549,9 +628,12 @@ async function testOnboarding() {
     const optedIn = choice === 'next2-window';
     assert.equal(config.authorized, optedIn, choice);
     assert.deepEqual(authorization, optedIn ? [true] : [], choice);
+    assert.deepEqual(login, choice === 'skip2' ? [['login', true]] : [], choice);
     assert.deepEqual(config.collectors, { ...DEFAULTS.collectors, window: optedIn }, choice);
     if (!optedIn) {
       assert.equal($('status-text').textContent, '未授权采集', choice);
+      assert.equal($('capture-announcement').textContent, '未授权采集', choice);
+      assert.equal($('btn-pause')['aria-label'], '未授权采集，去授权采集', choice);
       assert.equal($('btn-authorize-collect').disabled, true, choice);
       await $('btn-pause').onclick();
       assert.equal(viewed.at(-1), 'collect', choice);

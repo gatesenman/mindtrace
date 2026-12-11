@@ -9,9 +9,10 @@
     let s; try { s = await mt.r24('net-stats'); } catch (_) { return; }
     const pill = $('net-pill'), txt = $('net-pill-text');
     if (pill) {
-      pill.classList.toggle('local', s.external === 0);
-      pill.classList.toggle('blocked', s.blocked > 0);
-      txt.innerHTML = s.localOnly ? `仅本地 · 外发 <b>${s.external}</b> · 拦截 <b>${s.blocked}</b>` : `本日外发 <b>${s.external}</b> 次${s.blocked ? ` · 拦截 <b>${s.blocked}</b>` : ''}`;
+      pill.classList.toggle('local', s.localOnly === true);
+      txt.textContent = s.localOnly ? '仅本地' : '隐私';
+      pill.title = `查看出网账本 · 今日外发 ${s.external} 次 · 拦截 ${s.blocked} 次`;
+      pill.setAttribute('aria-label', `${txt.textContent}，${pill.title}`);
     }
     const led = $('net-ledger');
     if (led) {
@@ -42,7 +43,13 @@
   window.r24 = { refreshNet, refreshOcr, refreshSignal };
   document.addEventListener('DOMContentLoaded', () => {
     refreshNet(); setInterval(refreshNet, 15000);
-    $('net-pill')?.addEventListener('click', () => { document.querySelector('[data-view=ai]')?.click(); setTimeout(() => { document.querySelector('[data-stab=usage]')?.click(); refreshNet(); refreshOcr(); $('net-ledger')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 300); });
+    $('net-pill')?.addEventListener('click', async () => {
+      navigateTo('ai');
+      window.MTUX.settingsTab('usage');
+      refreshOcr();
+      $('net-ledger')?.scrollIntoView({ block: 'nearest' });
+      await refreshNet();
+    });
     document.querySelector('[data-view=collect]')?.addEventListener('click', () => setTimeout(refreshSignal, 150));
     document.querySelector('[data-view=ai]')?.addEventListener('click', () => setTimeout(() => { refreshNet(); refreshOcr(); }, 200));
   });
@@ -92,6 +99,7 @@
     let s; try { s = await mt.r24('mcp-status'); } catch (_) { return; }
     el.innerHTML = Object.entries(s.targets).map(([k, t]) => `<div class="mcp1-t"><div class="lg" style="background:${LG[k][1]}">${LG[k][0]}</div><div class="mt"><b>${esc(t.name)}</b><span class="${t.current ? 'ok' : ''}">${t.error ? esc(t.error) : t.current ? '已接入 · 重启该应用后生效' : t.installed ? '已接入（令牌已变化，建议更新）' : t.detected ? '已检测到，未接入' : '未检测到安装'}</span></div><button class="btn sm ${t.current ? '' : 'primary'}" data-mcp1="${k}">${t.current ? '重新写入' : '一键接入'}</button></div>`).join('');
     el.querySelectorAll('[data-mcp1]').forEach(b => b.onclick = async () => {
+      if (!confirm('此操作会写入所选客户端的配置，并启用带令牌的本机接入。客户端可能保存或同步查询结果。确定继续？')) return;
       b.disabled = true; const r = await mt.r24('mcp-install', { key: b.dataset.mcp1 });
       toastF(r.ok ? `已写入 ${r.name} 配置${r.backup ? '（原文件已备份）' : ''}，重启 ${r.name} 即可使用` : '接入失败：' + r.error);
       loadMcp1(); window.MTPro?.loadSettingsPro?.();

@@ -3,13 +3,17 @@ const fs = require('fs');
 const path = require('path');
 const localStorage = require('../privacy/localStorage');
 
+const THEMES = ['system', 'light', 'dark'];
+const CLOSE_BEHAVIORS = ['tray', 'quit'];
+
 const DEFAULTS = {
   authorized: false,
   onboardingCompleted: false,
   authorizedAt: null,
-  theme: 'light',
+  theme: 'system',
   language: 'zh-CN',
-  startOnBoot: false,
+  closeBehavior: 'tray',
+  desktopNotifications: true,
   startCollectingOnLaunch: true,
   demoMode: false,
   collectors: {
@@ -45,6 +49,8 @@ const DEFAULTS = {
     autoRedact: true,
     pauseHotkey: 'CommandOrControl+Shift+M',
     onlyScreenshotApps: ['WeChat', 'WXWork', 'Feishu', 'DingTalk', '微信', '企业微信', '飞书', '钉钉'],
+    expandWindowOcr: false,
+    liveWindowVision: false,
     screenshotRetainDays: 14,
     activityRetainDays: 90,
     chatMaxMessages: 500,
@@ -102,6 +108,9 @@ function loadConfig() {
       raw = JSON.parse((encrypted ? localStorage.unseal(contents, 'config') : contents).toString('utf8'));
     } catch (_) { throw new Error('无法读取本机配置，请检查原账户和加密密钥'); }
     const cfg = deepMerge(JSON.parse(JSON.stringify(DEFAULTS)), raw);
+    if (!THEMES.includes(cfg.theme)) cfg.theme = DEFAULTS.theme;
+    if (!CLOSE_BEHAVIORS.includes(cfg.closeBehavior)) cfg.closeBehavior = DEFAULTS.closeBehavior;
+    if (typeof cfg.desktopNotifications !== 'boolean') cfg.desktopNotifications = DEFAULTS.desktopNotifications;
     // 2.3.1：deepseek-chat / deepseek-reasoner 已于 2026-07 下线 → 迁移到 deepseek-flash
     if (cfg.ai && /deepseek\.com/.test(cfg.ai.baseUrl || '') && /^deepseek-(chat|reasoner)$/.test(String(cfg.ai.model || '').trim())) cfg.ai.model = 'deepseek-flash';
     if (cfg.ai && typeof cfg.ai.model === 'string') cfg.ai.model = cfg.ai.model.trim();
@@ -133,4 +142,4 @@ function deepMerge(a, b) {
   return a;
 }
 
-module.exports = { DEFAULTS, PRESETS, loadConfig, saveConfig, getConfigPath };
+module.exports = { DEFAULTS, PRESETS, THEMES, CLOSE_BEHAVIORS, loadConfig, saveConfig, getConfigPath };

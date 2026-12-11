@@ -276,12 +276,19 @@
     if (!$('tl-overview')) { const ov = document.createElement('div'); ov.id = 'tl-overview'; const anchor = $('tl-scrubber') || list.parentElement; anchor.parentElement.insertBefore(ov, anchor); }
     if (!$('tl-density')) {
       const anchor = $('tl-hide-low')?.closest('label');
-      if (anchor) anchor.insertAdjacentHTML('afterend', `<div class="seg-toggle" id="tl-density" role="group" aria-label="显示密度"><button data-d="comfortable" title="舒适">舒适</button><button data-d="compact" title="紧凑">紧凑</button></div>`);
+      if (anchor) anchor.insertAdjacentHTML('afterend', `<div class="seg-toggle" id="tl-density" role="group" aria-label="显示密度"><button type="button" data-d="comfortable">舒适</button><button type="button" data-d="compact">紧凑</button></div>`);
       $('tl-density')?.addEventListener('click', (e) => { const d = e.target.closest('button')?.dataset.d; if (!d) return; localStorage.setItem('tl-density', d); applyDensity(); });
     }
     applyDensity();
   }
-  function applyDensity() { const d = pref(); $('timeline-list').classList.toggle('compact', d === 'compact'); document.querySelectorAll('#tl-density button').forEach(b => b.classList.toggle('on', b.dataset.d === d)); }
+  function applyDensity() {
+    const d = pref();
+    $('timeline-list').classList.toggle('compact', d === 'compact');
+    document.querySelectorAll('#tl-density button').forEach(b => {
+      b.classList.toggle('on', b.dataset.d === d);
+      b.setAttribute('aria-pressed', b.dataset.d === d);
+    });
+  }
 
   function render(items, opts = {}) {
     ensureLayout();
@@ -382,5 +389,11 @@
     }
     return blocks;
   }
-  window.TLFeed = { render, toBlocks, summarize, cleanTitle, overview, jumpToHour, closeDetail, layerOf, annotateLayers, LAYER_NAME };
+  function clear() {
+    closeDetail();
+    state.blocks = [];
+    $('tl-overview')?.replaceChildren();
+    $('tl-scrubber')?.classList.add('hidden');
+  }
+  window.TLFeed = { render, toBlocks, summarize, cleanTitle, overview, jumpToHour, closeDetail, layerOf, annotateLayers, LAYER_NAME, clear };
 })();
