@@ -5,8 +5,8 @@
  */
 const crypto = require('crypto');
 const fs = require('fs');
-const path = require('path');
 const store = require('../main/store');
+const backupStore = require('./backup');
 const { shouldDropCapture, redactText } = require('../privacy/redact');
 
 const SCHEMA = `
@@ -237,76 +237,28 @@ function memoryCounts() {
 }
 
 /* ───────────── Backup / restore (AES-256-GCM) ───────────── */
-const BACKUP_TABLES = ['activities', 'screenshots', 'knowledge_cards', 'journals', 'topics', 'chat_messages', 'wiki_pages', 'memories', 'rollups', 'llm_usage', 'jobs', 'audit_log',
-  // v2.3
-  'documents', 'chunks', 'entities', 'entity_aliases', 'mentions', 'claims', 'links', 'merge_suggestions', 'page_revisions', 'kb_log', 'evidence', 'tombstones', 'memory_events', 'episodes', 'calendar_events', 'calendar_rules', 'daily_plans', 'kv'];
-function dumpAll() {
-  const data = {};
-  for (const t of BACKUP_TABLES) { try { data[t] = store.all(`SELECT * FROM ${t}`); } catch (_) { data[t] = []; } }
-  return data;
-}
-function counts(data) { const o = {}; for (const k of Object.keys(data)) o[k] = data[k].length; return o; }
-function encrypt(plain, pass) {
-  const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12);
-  const key = crypto.scryptSync(pass, salt, 32, { N: 16384, r: 8, p: 1 });
-  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const enc = Buffer.concat([c.update(plain), c.final()]);
-  return Buffer.concat([Buffer.from('MTBK2'), salt, iv, c.getAuthTag(), enc]);
-}
-function decrypt(buf, pass) {
-  if (buf.slice(0, 5).toString() !== 'MTBK2') throw new Error('不是知迹备份文件');
-  const salt = buf.slice(5, 21), iv = buf.slice(21, 33), tag = buf.slice(33, 49), enc = buf.slice(49);
-  const key = crypto.scryptSync(pass, salt, 32, { N: 16384, r: 8, p: 1 });
-  const d = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  d.setAuthTag(tag);
-  try { return Buffer.concat([d.update(enc), d.final()]); }
-  catch (_) { throw new Error('口令错误或备份已损坏（完整性校验失败）'); }
-}
 function backup(filePath, passphrase) {
-  const data = dumpAll();
-  const payload = Buffer.from(JSON.stringify({ format: 'mindtrace-backup', version: 2, created_at: Date.now(), counts: counts(data), data }), 'utf8');
-  const zlib = require('zlib');
-  const packed = zlib.gzipSync(payload);
-  const out = passphrase ? encrypt(packed, passphrase) : Buffer.concat([Buffer.from('MTBK0'), packed]);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, out);
-  audit('backup', passphrase ? 'encrypted' : 'plain', filePath, counts(data));
-  return { ok: true, path: filePath, bytes: out.length, encrypted: !!passphrase, counts: counts(data) };
+  const result = backupStore.backup(filePath, passphrase);
+  audit('backup', 'encrypted', filePath, result.counts);
+  return result;
 }
-function readBackup(filePath, passphrase) {
-  const buf = fs.readFileSync(filePath);
-  const zlib = require('zlib');
-  const head = buf.slice(0, 5).toString();
-  let packed;
-  if (head === 'MTBK2') { if (!passphrase) throw new Error('该备份已加密，请输入口令'); packed = decrypt(buf, passphrase); }
-  else if (head === 'MTBK0') packed = buf.slice(5);
-  else throw new Error('不是知迹备份文件');
-  const obj = JSON.parse(zlib.gunzipSync(packed).toString('utf8'));
-  if (obj.format !== 'mindtrace-backup') throw new Error('备份格式无效');
-  return obj;
+function prepareRestore(filePath, passphrase) {
+  const prepared = backupStore.prepareRestore(filePath, passphrase);
+  return {
+    summary: prepared.summary,
+    close: prepared.close,
+    apply: () => prepared.apply((summary) => audit('restore', 'replace', filePath, summary.counts)),
+  };
 }
 function inspectBackup(filePath, passphrase) {
-  const obj = readBackup(filePath, passphrase);
-  return { ok: true, created_at: obj.created_at, counts: obj.counts };
+  const prepared = prepareRestore(filePath, passphrase);
+  try { return prepared.summary; }
+  finally { prepared.close(); }
 }
-function restore(filePath, passphrase, { mode = 'replace' } = {}) {
-  const obj = readBackup(filePath, passphrase); // throws before touching DB
-  for (const t of BACKUP_TABLES) {
-    const rows = obj.data[t] || [];
-    if (mode === 'replace') { try { store.run(`DELETE FROM ${t}`); } catch (_) {} }
-    for (const r of rows) {
-      const cols = Object.keys(r);
-      if (!cols.length) continue;
-      try { store.run(`INSERT OR REPLACE INTO ${t} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`, cols.map(c => r[c])); } catch (_) {}
-    }
-  }
-  try {
-    store.reindexFts();
-  } catch (_) {}
-  try { require('../core/schema').reindex(); } catch (e) { console.error('[restore] v23 reindex', e.message); }
-  store.persist(true);
-  audit('restore', mode, filePath, obj.counts);
-  return { ok: true, counts: obj.counts };
+function restore(filePath, passphrase) {
+  const prepared = prepareRestore(filePath, passphrase);
+  try { return prepared.apply(); }
+  finally { prepared.close(); }
 }
 
 /* ───────────── Analytics ───────────── */
@@ -375,7 +327,7 @@ function diagnostics({ appVersion, collectorStatus, logPath } = {}) {
   if (cfg.ai) cfg.ai.apiKey = cfg.ai.apiKey ? '***' : '';
   if (cfg.api) cfg.api.token = cfg.api.token ? '***' : '';
   const tableCounts = {};
-  for (const t of BACKUP_TABLES) { try { tableCounts[t] = store.get(`SELECT COUNT(*) c FROM ${t}`)?.c || 0; } catch (_) {} }
+  for (const t of backupStore.TABLES) { try { tableCounts[t] = store.get(`SELECT COUNT(*) c FROM ${t}`)?.c || 0; } catch (_) {} }
   let logTail = '';
   try { if (logPath && fs.existsSync(logPath)) logTail = fs.readFileSync(logPath, 'utf8').split('\n').slice(-200).join('\n'); } catch (_) {}
   return {
@@ -393,6 +345,6 @@ module.exports = {
   estimateTokens, recordUsage, usageSummary, assertBudget,
   registerJob, runJob, retryJob, listJobs,
   reviewQueue, reviewMemory, memoryCounts,
-  backup, restore, inspectBackup, dumpAll,
+  backup, restore, inspectBackup, prepareRestore, dumpAll: backupStore.dumpAll,
   analytics, weeklyReview, diagnostics
 };
