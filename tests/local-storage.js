@@ -13,6 +13,8 @@ const store = require('../src/main/store');
 const browser = require('../src/collectors/browserHistory');
 const capture = require('../src/collectors/screenshots');
 const tracker = require('../src/collectors/windowTracker');
+const collection = require('../src/privacy/collectionSession');
+const workerHost = require('../src/worker/host');
 
 const ORIGINAL = 'localplaintextcanary';
 const WAL = 'newsensitivecanary';
@@ -106,6 +108,7 @@ async function testCollectors(dir) {
 
   let requested = 0;
   let sourceId = 'window:9:0';
+  let waitForSources;
   const normal = { app: 'Editor', process: 'editor', title: 'Project notes', wid: '42' };
   let foreground = normal;
   const originalForeground = tracker.getForeground;
@@ -118,6 +121,7 @@ async function testCollectors(dir) {
     desktopCapturer: { async getSources({ types }) {
       requested++;
       assert.deepEqual(types, ['window']);
+      if (waitForSources) await waitForSources();
       return [{ id: sourceId, name: normal.title, thumbnail: { isEmpty: () => false, toPNG: () => PNG } }];
     } },
   });
@@ -135,6 +139,7 @@ async function testCollectors(dir) {
       const now = (Date.now() + 11644473600000) * 1000;
       history.run('INSERT INTO urls VALUES (?, ?, ?, ?)', ['https://work.example.invalid/', 'Project page', now, 1]);
       history.run('INSERT INTO urls VALUES (?, ?, ?, ?)', ['https://banking.example.invalid/', 'Sensitive page', now, 1]);
+      history.run('INSERT INTO urls VALUES (?, ?, ?, ?)', ['https://paused.example.invalid/', 'Paused page', now - 2000, 1]);
       history.persist();
       history.close();
       await browser.poll({ getConfig });
@@ -144,6 +149,7 @@ async function testCollectors(dir) {
       await browser.poll({ getConfig });
       assert.deepEqual(store.all("SELECT url FROM activities WHERE type='browser'"), []);
       cfg.privacy.paused = false;
+      cfg.privacy.captureSince = now / 1000 - 11644473600000 - 1;
       const result = await browser.poll({ getConfig });
       assert.equal(result.added, 1);
       assert.deepEqual(store.all("SELECT url FROM activities WHERE type='browser'"), [{ url: 'https://work.example.invalid/' }]);
@@ -158,9 +164,51 @@ async function testCollectors(dir) {
     foreground = normal;
     assert.equal(await capture.capture(true), null, 'a matching title alone must not authorize a window');
     sourceId = 'window:42:0';
+    let captureStarted;
+    const awaitingSources = new Promise(resolve => { captureStarted = resolve; });
+    let finishCapture;
+    waitForSources = () => {
+      captureStarted();
+      return new Promise(resolve => { finishCapture = resolve; });
+    };
+    const pending = capture.capture(true);
+    await awaitingSources;
+    cfg.privacy.paused = true;
+    workerHost.stop({ discard: true });
+    cfg.privacy.paused = false;
+    finishCapture();
+    assert.equal(await pending, null, 'a screenshot started before pause stays cancelled after resume');
+    assert.equal(store.all('SELECT id FROM screenshots').length, 0);
+    waitForSources = null;
     const result = await capture.capture(true);
     assert.deepEqual(screenshots.read(result.file), PNG);
     assert.equal(fs.readFileSync(result.file).includes(PNG), false);
+
+    const ocr = require('../src/ocr/winocr');
+    const originalSupported = ocr.supported;
+    const originalRecognize = ocr.recognize;
+    let ocrStarted;
+    const awaitingOcr = new Promise(resolve => { ocrStarted = resolve; });
+    let finishOcr;
+    try {
+      delete cfg.privacy.ocrEngine;
+      ocr.supported = () => true;
+      ocr.recognize = () => {
+        ocrStarted();
+        return new Promise(resolve => { finishOcr = resolve; });
+      };
+      const shot = await capture.capture(true);
+      await awaitingOcr;
+      cfg.authorized = false;
+      workerHost.stop({ discard: true });
+      cfg.authorized = true;
+      finishOcr({ ok: true, lines: ['Old screenshot text'], text: 'Old screenshot text', ms: 2 });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(store.get('SELECT ocr_text FROM screenshots WHERE id=?', [shot.id]).ocr_text, null);
+    } finally {
+      ocr.supported = originalSupported;
+      ocr.recognize = originalRecognize;
+    }
   } finally {
     if (originalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = originalAppData;
@@ -172,6 +220,130 @@ async function testCollectors(dir) {
   console.log('PASS collection authorization, pause, sensitive filters and foreground-only capture');
 }
 
+async function testInterruptedCollection(dir) {
+  fs.mkdirSync(dir);
+  app.setPath('userData', dir);
+  storage.initialize();
+  await store.initStore({ encryptionKey: storage.keyFor('sqlite') });
+  const cfg = { authorized: true, collectors: {}, privacy: {} };
+  const getConfig = () => cfg;
+  const count = () => store.get('SELECT count(*) AS count FROM activities').count;
+  try {
+    workerHost.start({ getConfig });
+    workerHost.getBus().push({ type: 'note', title: 'Queued before pause', content: 'Queued activity' });
+    cfg.privacy.paused = true;
+    workerHost.stop({ discard: true });
+    assert.equal(count(), 0);
+
+    cfg.privacy.paused = false;
+    workerHost.start({ getConfig });
+    workerHost.getBus().push({ type: 'note', title: 'Queued before revoke', content: 'Revoked activity' });
+    cfg.authorized = false;
+    workerHost.getBus().flushNow();
+    assert.equal(count(), 0);
+    workerHost.stop({ discard: true });
+
+    cfg.authorized = true;
+    workerHost.start({ getConfig });
+    workerHost.getBus().push({ type: 'note', title: 'Queued before quit', content: 'Normal shutdown activity' });
+    workerHost.stop();
+    assert.equal(count(), 1, 'a normal shutdown can save authorized buffered activity');
+
+    const resolver = require('../src/content/docResolver');
+    const enrich = require('../src/content/enrich');
+    const originalResolve = resolver.resolvePath;
+    const originalExtract = resolver.extractSnippet;
+    cfg.collectors.window = cfg.collectors.documents = true;
+    const row = { type: 'window', started_at: Date.now(), app_name: 'Word', process_name: 'WINWORD', window_title: 'Notes.docx - Word' };
+    const id = store.insertActivity(row);
+    let reading;
+    const extractionStarted = new Promise(resolve => { reading = resolve; });
+    let finishRead;
+    try {
+      resolver.resolvePath = async () => ({ path: path.join(dir, 'Notes.docx'), via: 'test' });
+      resolver.extractSnippet = () => {
+        reading();
+        return new Promise(resolve => { finishRead = resolve; });
+      };
+      const session = collection.begin(getConfig, 'window');
+      const enriched = enrich.enrichWindow(id, row, { cfg, session });
+      await extractionStarted;
+      cfg.authorized = false;
+      workerHost.stop({ discard: true });
+      cfg.authorized = true;
+      finishRead('This text must not be written');
+      assert.equal(await enriched, null);
+      assert.deepEqual(store.get('SELECT file_path, content FROM activities WHERE id=?', [id]), { file_path: null, content: null });
+    } finally {
+      resolver.resolvePath = originalResolve;
+      resolver.extractSnippet = originalExtract;
+    }
+
+    const page = require('../src/content/pageBody');
+    const pageUrl = 'https://page-cancellation.example.invalid/';
+    let requestSignal;
+    let finishRequest;
+    cfg.privacy.localOnly = false;
+    const body = page.attachPageBody(id, pageUrl, {
+      cfg,
+      session: collection.begin(getConfig, 'window'),
+      fetchImpl: (_url, { signal }) => {
+        requestSignal = signal;
+        return new Promise(resolve => { finishRequest = resolve; });
+      }
+    });
+    workerHost.invalidateCaptures();
+    assert.equal(requestSignal.aborted, true);
+    finishRequest({
+      ok: true,
+      text: async () => '<p>' + 'This cancelled page must stay out of the knowledge base. '.repeat(3) + '</p>'
+    });
+    assert.equal(await body, false);
+    assert.equal(store.get('SELECT content FROM activities WHERE id=?', [id]).content, null);
+
+    const backfill = require('../src/core/backfill');
+    cfg.privacy.paused = true;
+    assert.equal((await backfill.run({ getConfig })).ok, false);
+    cfg.privacy.paused = false;
+    const progress = [];
+    const result = await backfill.run({ getConfig, onProgress(event) {
+      progress.push(event.key);
+      workerHost.invalidateCaptures();
+    } });
+    assert.equal(result.ok, false);
+    assert.equal(result.total, 0);
+    assert.deepEqual(progress, ['browser']);
+
+    const downloads = require('../src/collectors/downloads');
+    const mammoth = require('mammoth');
+    const originalRawText = mammoth.extractRawText;
+    cfg.downloadFolder = path.join(dir, 'downloads');
+    fs.mkdirSync(cfg.downloadFolder);
+    fs.writeFileSync(path.join(cfg.downloadFolder, 'Example.docx'), 'read through the fixture extractor');
+    try {
+      let finishDownload;
+      mammoth.extractRawText = () => new Promise(resolve => { finishDownload = resolve; });
+      const saved = [];
+      const scan = downloads.scan({ force: true, getConfig, sink: event => saved.push(event) });
+      cfg.authorized = false;
+      workerHost.stop({ discard: true });
+      cfg.authorized = true;
+      finishDownload({ value: 'The cancelled download excerpt' });
+      assert.equal((await scan).added, 0);
+      assert.deepEqual(saved, []);
+      mammoth.extractRawText = async () => ({ value: 'Fresh authorized download excerpt' });
+      assert.equal((await downloads.scan({ force: true, getConfig, sink: event => saved.push(event) })).added, 1);
+      assert.equal(saved[0].content, 'Fresh authorized download excerpt');
+    } finally {
+      mammoth.extractRawText = originalRawText;
+    }
+  } finally {
+    workerHost.stop({ discard: true });
+    store.closeStore();
+  }
+  console.log('PASS interrupted collection, queued activity, document enrichment and backfill');
+}
+
 app.whenReady().then(async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mindtrace-local-storage-'));
   let exitCode = 0;
@@ -180,6 +352,7 @@ app.whenReady().then(async () => {
     await testDb(path.join(root, 'sqljs'), true);
     testFiles(path.join(root, 'files'));
     await testCollectors(path.join(root, 'collectors'));
+    await testInterruptedCollection(path.join(root, 'interrupted'));
   } catch (err) {
     console.error(err);
     exitCode = 1;

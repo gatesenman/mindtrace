@@ -4,10 +4,13 @@ const os = require('os');
 const store = require('../main/store');
 const status = require('../main/collectorStatus');
 const { redactText } = require('../privacy/redact');
+const collection = require('../privacy/collectionSession');
 
 let watchers = [];
 let pollTimer = null;
 let recentTimer = null;
+let initialRecentTimer = null;
+const fileTimers = new Set();
 let getConfig = () => ({});
 const seen = new Map();
 const mtimes = new Map();
@@ -62,7 +65,8 @@ function shouldSkip(filePath, cfg) {
 
 async function recordFile(filePath, event) {
   const cfg = getConfig();
-  if (!cfg.authorized || cfg.privacy?.paused || !cfg.collectors?.documents) {
+  const session = collection.begin(getConfig, 'documents');
+  if (!session.active()) {
     if (!cfg.collectors?.documents) status.disabled('documents');
     return;
   }
@@ -78,8 +82,13 @@ async function recordFile(filePath, event) {
   let content = '';
   try {
     const stat = fs.statSync(filePath);
+    if (stat.mtimeMs < (cfg.privacy?.captureSince || 0)) return;
     if (stat.size < 8 * 1024 * 1024) content = await extractText(filePath);
   } catch (_) {}
+  if (!session.active()) {
+    if (seen.get(key) === now) seen.delete(key);
+    return;
+  }
   if (content && cfg.privacy?.autoRedact !== false) {
     content = redactText(content);
   }
@@ -134,6 +143,8 @@ function pollFolders() {
 
 function scanRecent() {
   if (process.platform !== 'win32') return;
+  if (!collection.begin(getConfig, 'documents').active()) return;
+  const oldest = Math.max(Date.now() - 2 * 3600 * 1000, getConfig().privacy?.captureSince || 0);
   const recent = path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Recent');
   if (!fs.existsSync(recent)) return;
   try {
@@ -141,7 +152,7 @@ function scanRecent() {
     for (const f of files) {
       const full = path.join(recent, f);
       const mtime = fs.statSync(full).mtimeMs;
-      if (Date.now() - mtime > 2 * 3600 * 1000) continue;
+      if (mtime < oldest) continue;
       const name = f.replace(/\.lnk$/i, '');
       const exists = store.get(
         `SELECT id FROM activities WHERE type='document' AND window_title=? AND started_at>? LIMIT 1`,
@@ -173,11 +184,16 @@ function start(opts = {}) {
     try {
       const w = fs.watch(folder, { recursive: true }, (eventType, filename) => {
         if (!filename) return;
+        const session = collection.begin(getConfig, 'documents');
+        if (!session.active()) return;
         const full = path.join(folder, filename);
         if (eventType === 'rename' || eventType === 'change') {
-          setTimeout(() => {
+          const pending = setTimeout(() => {
+            fileTimers.delete(pending);
+            if (!session.active()) return;
             try { if (fs.existsSync(full) && fs.statSync(full).isFile()) recordFile(full, eventType); } catch (_) {}
           }, 800);
+          fileTimers.add(pending);
         }
       });
       w.on('error', () => {});
@@ -190,7 +206,7 @@ function start(opts = {}) {
   pollFolders();
   pollTimer = setInterval(pollFolders, 45000);
   recentTimer = setInterval(scanRecent, 120000);
-  setTimeout(scanRecent, 8000);
+  initialRecentTimer = setTimeout(scanRecent, 8000);
     status.ok('documents', '已关注文件夹');
   } catch (e) {
     status.err('documents', e);
@@ -198,6 +214,10 @@ function start(opts = {}) {
 }
 
 function stop() {
+  clearTimeout(initialRecentTimer);
+  initialRecentTimer = null;
+  for (const pending of fileTimers) clearTimeout(pending);
+  fileTimers.clear();
   for (const w of watchers) { try { w.close(); } catch (_) {} }
   watchers = [];
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }

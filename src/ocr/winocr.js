@@ -53,12 +53,14 @@ async function probe() {
   return probed;
 }
 /** 识别图片 → {ok, lines, text, ms, cached}; key 一般用 phash，命中缓存则不重复识别 */
-async function recognize(image, { key } = {}) {
+async function recognize(image, { key, signal } = {}) {
+  signal?.throwIfAborted();
   if (!supported()) return { ok: false, error: 'unsupported' };
   if (key && cache.has(key)) return { ...cache.get(key), cached: true };
   const t0 = Date.now();
   const input = Buffer.isBuffer(image) ? 'png:' + image.toString('base64') : image;
   let r; try { r = await getHost().request(input); } catch (e) { return { ok: false, error: e.message }; }
+  signal?.throwIfAborted();
   if (!r || !r.ok) return { ok: false, error: r?.error || 'OCR 失败' };
   const lines = dedup.normalize(r.lines || []);
   const out = { ok: true, lines, text: lines.join('\n'), ms: Date.now() - t0 };
@@ -67,5 +69,8 @@ async function recognize(image, { key } = {}) {
 }
 function info() { return host ? host.info() : { alive: false, requests: 0 }; }
 function _inject(spawnImpl) { if (host) host.stop(); host = new PsHost({ name: 'winocr', script: SCRIPT, timeoutMs: 3000, spawnImpl }); probed = null; cache.clear(); }
-function stop() { host && host.stop(); }
+function stop() {
+  if (host) host.stop();
+  cache.clear();
+}
 module.exports = { recognize, probe, info, stop, supported, SCRIPT, _inject };

@@ -4,8 +4,10 @@ const os = require('os');
 const initSqlJs = require('sql.js');
 const store = require('../main/store');
 const status = require('../main/collectorStatus');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
+let initialTimer = null;
 let getConfig = () => ({});
 const lastByPath = new Map();
 let SQL = null;
@@ -63,9 +65,10 @@ function isBlacklistedUrl(url, cfg) {
   return false;
 }
 
-async function readHistoryFile(filePath, sinceChromeTime, browserName, profile) {
+async function readHistoryFile(filePath, sinceChromeTime, browserName, profile, session) {
   if (!fs.existsSync(filePath)) return [];
   if (!SQL) SQL = await initSqlJs();
+  if (!session.active()) return [];
   const db = new SQL.Database(fs.readFileSync(filePath));
   try {
     const [result] = db.exec(
@@ -86,8 +89,8 @@ async function readHistoryFile(filePath, sinceChromeTime, browserName, profile) 
 
 async function poll(opts = {}) {
   const readConfig = opts.getConfig || getConfig;
-  const allowed = (cfg) => cfg.authorized && !cfg.privacy?.paused && (cfg.collectors?.browser || opts.force);
-  if (!allowed(readConfig())) {
+  const session = collection.begin(readConfig, opts.force ? null : 'browser');
+  if (!session.active()) {
     status.disabled('browser');
     return;
   }
@@ -99,16 +102,19 @@ async function poll(opts = {}) {
     }
     let added = 0;
     for (const p of profiles) {
-      const since = opts.sinceMs ? (opts.sinceMs + 11644473600000) * 1000 : (lastByPath.get(p.filePath) || ((Date.now() + 11644473600000) * 1000 - 24 * 3600 * 1000000));
+      const before = lastByPath.get(p.filePath) || (Date.now() + 11644473600000 - 86400000) * 1000;
+      const cutoff = (readConfig().privacy?.captureSince || 0) + 11644473600000;
+      const since = opts.sinceMs ? (opts.sinceMs + 11644473600000) * 1000 : Math.max(before, cutoff * 1000);
       let rows = [];
       try {
-        rows = await readHistoryFile(p.filePath, since, p.browser, p.profile);
+        rows = await readHistoryFile(p.filePath, since, p.browser, p.profile, session);
       } catch (e) {
+        if (!session.active()) return;
         status.err('browser', e);
         continue;
       }
+      if (!session.active()) return;
       const cfg = readConfig();
-      if (!allowed(cfg)) return;
       let maxCt = since;
       for (const r of rows.reverse()) {
         maxCt = Math.max(maxCt, r.chromeTime);
@@ -146,10 +152,12 @@ function start(opts = {}) {
   if (!cfg.collectors?.browser) { status.disabled('browser'); return; }
   status.setStatus('browser', { status: 'ok', message: '已启动' });
   timer = setInterval(() => { poll().catch(e => status.err('browser', e)); }, opts.intervalMs || 60000);
-  setTimeout(() => { poll().catch(e => status.err('browser', e)); }, 5000);
+  initialTimer = setTimeout(() => { poll().catch(e => status.err('browser', e)); }, 5000);
 }
 
 function stop() {
+  clearTimeout(initialTimer);
+  initialTimer = null;
   if (timer) clearInterval(timer);
   timer = null;
   status.idle('browser');

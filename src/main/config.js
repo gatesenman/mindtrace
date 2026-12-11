@@ -35,6 +35,7 @@ const DEFAULTS = {
   },
   privacy: {
     paused: false,
+    captureSince: 0,
     blacklistApps: ['密码', 'Password', '1Password', 'Bitwarden', 'KeePass', '银行', 'Bank', '微信安全'],
     blacklistSites: ['password', 'banking', '支付宝', '网银', 'login'],
     blacklistKeywords: ['密码', '验证码', '身份证号', '银行卡', 'cvv'],

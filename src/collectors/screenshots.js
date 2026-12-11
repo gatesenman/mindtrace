@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const screenshotFiles = require('../privacy/screenshotFiles');
+const collection = require('../privacy/collectionSession');
 const store = require('../main/store');
 const windowTracker = require('./windowTracker');
 const prompts = require('../ai/prompts');
@@ -69,15 +70,16 @@ function canUseVision(cfg) {
 }
 
 /** 2.4：本地 OCR 优先（Windows.Media.Ocr），文本级去重；只有本地拿不到文字时才考虑云端识图 */
-async function localOcr(cfg, id, png, phash, appName, title) {
+async function localOcr(cfg, id, png, phash, appName, title, session = collection.begin(getConfig, 'screenshots')) {
+  if (!session.active()) return null;
   if (cfg.privacy?.ocrEngine === 'off') return null;
   if (!winocr.supported()) {
     status.ok('screenshots', '本地 OCR 仅 Windows 可用 · 已跳过识字（截图文件仍保存）');
     return null;
   }
-  const r = await winocr.recognize(png, { key: phash });
+  const r = await winocr.recognize(png, { key: phash, signal: session.signal });
   cfg = getConfig();
-  if (!captureAllowed(cfg)) return null;
+  if (!session.active()) return null;
   try { const dg = require('../content/diag'); if (r.ok && r.text) dg.inc('ocrOk'); else { dg.inc('ocrFail'); if (!r.ok) dg.err('ocr', r.error); } } catch (_) {}
   if (!r.ok) { status.ok('screenshots', '本地 OCR 不可用：' + String(r.error).slice(0, 40)); return null; }
   if (shouldDropCapture({ app_name: appName, window_title: title, content: r.text }, cfg).drop) {
@@ -100,21 +102,23 @@ async function localOcr(cfg, id, png, phash, appName, title) {
   return { ok: true, duplicate: sim >= 0.92, lines: r.lines.length, newLines: newLines.length, ms: r.ms };
 }
 
-async function describeShot(cfg, id, file, phash, appName, title) {
+async function describeShot(cfg, id, file, phash, appName, title, session = collection.begin(getConfig, 'screenshots')) {
+  if (!session.active()) return null;
   try {
     const png = screenshotFiles.read(file);
-    const loc = await localOcr(cfg, id, png, phash, appName, title).catch(() => null);
+    const loc = await localOcr(cfg, id, png, phash, appName, title, session).catch(() => null);
     cfg = getConfig();
-    if (!captureAllowed(cfg) || loc?.sensitive || (loc?.ok && !cfg.ai?.visionAfterOcr)) return loc;
+    if (!session.active() || loc?.sensitive || (loc?.ok && !cfg.ai?.visionAfterOcr)) return loc;
     if (!canUseVision(cfg)) return loc;
     const model = cfg.ai.visionModel || cfg.ai.model;
     const { content } = await visionDescribe(cfg, png, prompts.visionScreenshot, {
       model,
+      signal: session.signal,
       max_tokens: 600
     });
     const parsed = parseJsonLoose(content);
     cfg = getConfig();
-    if (!captureAllowed(cfg) || parsed?.sensitive ||
+    if (!session.active() || parsed?.sensitive ||
         shouldDropCapture({ app_name: appName, window_title: title, content }, cfg).drop) return loc;
     let description = content;
     let ocr = null;
@@ -134,13 +138,10 @@ async function describeShot(cfg, id, file, phash, appName, title) {
     }
     store.updateScreenshotDescription(id, description, ocr);
   } catch (e) {
+    if (!session.active()) return null;
     console.error('visionDescribe', e.message);
     store.updateScreenshotDescription(id, `[识图失败] ${e.message}`.slice(0, 200), null);
   }
-}
-
-function captureAllowed(cfg) {
-  return cfg.authorized && !cfg.privacy?.paused && cfg.collectors?.screenshots;
 }
 
 function allowedForeground(cfg, current) {
@@ -155,16 +156,14 @@ function allowedForeground(cfg, current) {
   return evaluatePolicy(row, cfg).mode === 'full' && !shouldDropCapture(row, cfg).drop;
 }
 
-function enqueueVision(id, file, phash, appName, title) {
-  visionQueue = visionQueue.then(() => {
-    const cfg = getConfig();
-    if (captureAllowed(cfg)) return describeShot(cfg, id, file, phash, appName, title);
-  }).catch(() => {});
+function enqueueVision(id, file, phash, appName, title, session) {
+  visionQueue = visionQueue.then(() => describeShot(getConfig(), id, file, phash, appName, title, session)).catch(() => {});
 }
 
 async function capture(force = false) {
   const cfg = getConfig();
-  if (!captureAllowed(cfg)) {
+  const session = collection.begin(getConfig, 'screenshots');
+  if (!session.active()) {
     if (!cfg.collectors?.screenshots) status.disabled('screenshots');
     return null;
   }
@@ -172,21 +171,22 @@ async function capture(force = false) {
 
   try {
     const idle = await windowTracker.getIdleSeconds();
+    if (!session.active()) return null;
     const idleLimit = cfg.privacy?.idleThresholdSec || 300;
     if (!force && idle >= idleLimit) return null;
 
     const cur = await windowTracker.getForeground();
-    if (!allowedForeground(cfg, cur)) return null;
+    if (!session.active() || !allowedForeground(cfg, cur)) return null;
 
     const sources = await desktopCapturer.getSources({
       types: ['window'],
       thumbnailSize: { width: 1280, height: 720 }
     });
     const matches = sources.filter((source) => source.id.startsWith(`window:${cur.wid}:`) && source.name.trim() === cur.title.trim());
-    if (matches.length !== 1) return null;
+    if (!session.active() || matches.length !== 1) return null;
     const foreground = await windowTracker.getForeground();
     const currentConfig = getConfig();
-    if (!captureAllowed(currentConfig) || !allowedForeground(currentConfig, foreground) ||
+    if (!session.active() || !allowedForeground(currentConfig, foreground) ||
         foreground.wid !== cur.wid || foreground.process !== cur.process || foreground.title !== cur.title) return null;
     const source = matches[0];
     if (source.thumbnail.isEmpty()) return null;
@@ -217,10 +217,11 @@ async function capture(force = false) {
       meta: { screenshotId: id, visionPending: true, phash }
     });
     // 2.4：本地 OCR（Windows.Media.Ocr）优先，云端识图仅兜底
-    enqueueVision(id, file, phash, cur?.app || '', cur?.title || '');
+    enqueueVision(id, file, phash, cur?.app || '', cur?.title || '', session);
     status.ok('screenshots', '已截屏');
     return { id, file };
   } catch (e) {
+    if (!session.active()) return null;
     console.error('screenshot', e.message);
     status.err('screenshots', e);
     return null;
@@ -245,6 +246,9 @@ function start(opts = {}) {
 
 function stop() {
   if (timer) { clearTimeout(timer); timer = null; }
+  winocr.stop();
+  lastOcr = { lines: [], text: '', app: '' };
+  lastPhash = null;
 }
 
 module.exports = { start, stop, capture, shotDir, describeShot, localOcr, _resetOcr: () => { lastOcr = { lines: [], text: '', app: '' }; } };

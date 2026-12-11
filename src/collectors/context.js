@@ -6,8 +6,10 @@
  */
 const os = require('os');
 const status = require('../main/collectorStatus');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
+let initialTimer = null;
 let getConfig = () => ({});
 let windowTracker = null;
 let state = {
@@ -57,7 +59,8 @@ function readOnline() {
 
 async function tick() {
   const cfg = getConfig();
-  if (!cfg.authorized || cfg.privacy?.paused || !cfg.collectors?.context) {
+  const session = collection.begin(getConfig, 'context');
+  if (!session.active()) {
     if (!cfg.collectors?.context) status.disabled('context');
     return;
   }
@@ -66,6 +69,7 @@ async function tick() {
   try {
     if (windowTracker?.getIdleSeconds) idle = await windowTracker.getIdleSeconds();
   } catch (_) {}
+  if (!session.active()) return;
   const wasAfk = state.afk;
   state.afk = idle >= idleSec;
   if (state.afk && !wasAfk) state.afkSince = Date.now() - idle * 1000;
@@ -108,10 +112,14 @@ function start(opts = {}) {
   if (opts.onlineFn) state._onlineFn = opts.onlineFn;
   stop();
   timer = setInterval(() => { tick().catch(() => {}); }, opts.intervalMs || 15000);
-  setTimeout(() => { tick().catch(() => {}); }, 2000);
+  initialTimer = setTimeout(() => { tick().catch(() => {}); }, 2000);
 }
 
-function stop() { if (timer) clearInterval(timer); timer = null; }
+function stop() {
+  clearInterval(timer);
+  clearTimeout(initialTimer);
+  timer = initialTimer = null;
+}
 
 /** 测试注入 */
 function _set(partial) { Object.assign(state, partial); }

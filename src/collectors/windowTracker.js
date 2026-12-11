@@ -4,8 +4,10 @@ const execFileAsync = promisify(execFile);
 const store = require('../main/store');
 const status = require('../main/collectorStatus');
 const { friendlyAppName, isSelfApp } = require('../main/appNames');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
+const browserJoins = new Set();
 let current = null; // { id, app, process, title, startedAt }
 let idleSince = null;
 let getConfig = () => ({});
@@ -174,14 +176,17 @@ function isBlacklisted(fg, cfg) {
 
 async function tick() {
   const cfg = getConfig();
-  if (!cfg.authorized || cfg.privacy?.paused || !cfg.collectors?.window) {
+  const session = collection.begin(getConfig, 'window');
+  if (!session.active()) {
     if (!cfg.collectors?.window) status.disabled('window');
     return;
   }
   try {
     // 2.4.8：一次请求同时拿空闲秒数与前台窗口
     const fg0 = await getForeground({ cmd: true });
+    if (!session.active()) return;
     const idleSec = fg0 && typeof fg0.idle === 'number' ? fg0.idle : await getIdleSeconds();
+    if (!session.active()) return;
     const thresh = cfg.privacy?.idleThresholdSec || 180;
     if (idleSec >= thresh) {
       if (current) {
@@ -224,7 +229,7 @@ async function tick() {
       return;
     }
 
-    const same = current && current.title === fg.title && current.process === fg.process;
+    const same = current && current.title === fg.title && current.process === fg.process && current.wid === fg.wid;
     if (same) {
       status.ok('window', current.app || fg.app || '前台');
       return;
@@ -248,14 +253,22 @@ async function tick() {
       window_title: fg.title,
       meta: { pid: fg.pid, exe: fg.exe || undefined }
     });
-    current = id ? { id, app: fg.app, process: fg.process, title: fg.title, startedAt: now } : null;
+    current = id ? { id, app: fg.app, process: fg.process, title: fg.title, wid: fg.wid, startedAt: now } : null;
     if (!current) { status.ok('window', '已忽略系统切换'); return; }
     // 2.4.8：异步补文档对象/路径/正文/URL，不阻塞
     try {
       const enrich = require('../content/enrich');
       const row = { app_name: fg.app || fg.process, process_name: fg.process, window_title: fg.title };
-      enrich.enrichWindow(id, row, { cfg, cmdline: fg.cmd }).then(r => {
-        if (r && r.parsed && r.parsed.kind === 'browser') { const t = setTimeout(() => { try { enrich.joinBrowser(id, { cfg: getConfig() }); } catch (_) {} }, 75000); t.unref?.(); }
+      enrich.enrichWindow(id, row, { cfg, cmdline: fg.cmd, session }).then(r => {
+        if (!session.active() || r?.parsed?.kind !== 'browser') return;
+        const join = setTimeout(() => {
+          browserJoins.delete(join);
+          if (session.active()) {
+            try { enrich.joinBrowser(id, { cfg: getConfig(), session }); } catch (_) {}
+          }
+        }, 75000);
+        browserJoins.add(join);
+        join.unref?.();
       }).catch(e => require('../content/diag').err('enrich', e));
     } catch (_) {}
     onChange({ type: 'window', current });
@@ -277,6 +290,9 @@ function start(opts = {}) {
 function stop() {
   if (timer) clearInterval(timer);
   timer = null;
+  for (const join of browserJoins) clearTimeout(join);
+  browserJoins.clear();
+  lastFg = null;
   if (fgHost) fgHost.stop();
   if (current) {
     const ended = Date.now();

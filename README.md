@@ -68,6 +68,8 @@ Suggestions:
 
 MindTrace collects only after authorization and lets you select the supported sources separately. Screenshot capture saves a matching, allowed foreground window. Sensitive and excluded windows are skipped. Browser history is read in memory.
 
+Pausing or revoking collection discards queued activity and prevents unfinished reads from being saved, even if you resume before they finish. Existing records stay in your knowledge base. Automatic browser, download, and recent-file scans use the resume time as their earliest timestamp. Backfill is a separate manual action that you can start while collection is authorized and active.
+
 MindTrace encrypts its local database, screenshots, settings, and crash log with keys protected by the operating system account. Upgrades migrate existing files at startup. A secure OS key store is required. Use an encrypted backup for recovery on another account or computer. Programs running as the same unlocked user can still access data available to that account. Explicit exports, such as Markdown, are saved in the format you select.
 
 Local-only mode is enabled by default, including after migration from plaintext settings. Re-enable remote AI in **Settings → Models and budget** if needed. Remote models require HTTPS, and remote screenshot recognition has its own opt-in.

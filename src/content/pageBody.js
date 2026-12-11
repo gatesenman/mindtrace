@@ -77,7 +77,8 @@ function allowUrl(url, cfg = {}) {
 /**
  * @returns {Promise<string|null>}
  */
-async function fetchPageSnippet(url, { cfg = {}, fetchImpl, maxBytes = MAX_BYTES, timeoutMs = TIMEOUT_MS } = {}) {
+async function fetchPageSnippet(url, { cfg = {}, fetchImpl, maxBytes = MAX_BYTES, timeoutMs = TIMEOUT_MS, signal } = {}) {
+  if (signal?.aborted) return null;
   if (!allowUrl(url, cfg)) return null;
   if (cfg.privacy?.localOnly) return null;
   const cached = cacheGet(url);
@@ -87,13 +88,13 @@ async function fetchPageSnippet(url, { cfg = {}, fetchImpl, maxBytes = MAX_BYTES
   const verdict = gate.check(url, cfg, 'page-body');
   if (!verdict.ok) return null;
 
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = setTimeout(() => { try { ctrl?.abort(); } catch (_) {} }, timeoutMs);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
     const res = await gate.gatedFetch(url, {
       method: 'GET',
       redirect: 'follow',
-      signal: ctrl?.signal,
+      signal: requestSignal,
       headers: {
         'User-Agent': 'MindTrace/2.4.9 (local knowledge; +https://localhost)',
         'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
@@ -111,23 +112,22 @@ async function fetchPageSnippet(url, { cfg = {}, fetchImpl, maxBytes = MAX_BYTES
       const t = await res.text();
       buf = Buffer.from(String(t).slice(0, maxBytes), 'utf8');
     }
+    if (requestSignal.aborted) return null;
     const text = htmlToText(buf.toString('utf8')).slice(0, MAX_TEXT);
     if (text.length < 40) return null;
     cacheSet(url, text);
     return text;
   } catch (e) {
-    diag.err('pageBody', e);
+    if (!signal?.aborted) diag.err('pageBody', e);
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
 /**
  * 把网页正文挂到窗口/浏览事件上（已有足够正文则跳过）
  */
-async function attachPageBody(id, url, { cfg = {}, st, fetchImpl } = {}) {
-  if (!id || !url) return false;
+async function attachPageBody(id, url, { cfg = {}, st, fetchImpl, session } = {}) {
+  if (!id || !url || (session && !session.active())) return false;
   const store = st || require('../main/store');
   const row = store.get(`SELECT id, app_name, process_name, window_title, url, file_path, content, meta FROM activities WHERE id=?`, [id]);
   if (!row) return false;
@@ -136,9 +136,9 @@ async function attachPageBody(id, url, { cfg = {}, st, fetchImpl } = {}) {
   // 本地优先：已有 UIA/OCR 足够则不再拉网
   let text = null;
   try {
-    text = await fetchPageSnippet(url, { cfg, fetchImpl });
+    text = await fetchPageSnippet(url, { cfg, fetchImpl, signal: session?.signal });
   } catch (e) { diag.err('pageBody', e); text = null; }
-  if (!text) return false;
+  if (!text || (session && !session.active())) return false;
 
   const enrich = require('./enrich');
   if (!enrich.contentAllowed({ ...row, url }, text, cfg)) {

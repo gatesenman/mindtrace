@@ -366,8 +366,13 @@ function buildTray() {
 let updateTray = () => {};
 
 function setPaused(paused) {
-  config.privacy.paused = !!paused;
+  paused = !!paused;
+  if (!!config.privacy.paused === paused) return;
+  config.privacy.paused = paused;
+  if (paused) workerHost.stop({ discard: true });
+  else config.privacy.captureSince = Date.now();
   saveConfig(config);
+  if (!paused && config.authorized) startCaptureCollectors();
   updateTray();
   broadcastStatus();
 }
@@ -380,13 +385,17 @@ function broadcastStatus() {
   });
 }
 
-function startCollectors() {
+function startCaptureCollectors() {
   const opts = { getConfig, clipboard, desktopCapturer, BrowserWindow };
   try {
     workerHost.start(opts);
   } catch (e) {
     appendLog('ERROR', 'workerHost.start', e);
   }
+}
+
+function startCollectors() {
+  startCaptureCollectors();
   try {
     if (config.api?.enabled) {
       apiServer.start({ getConfig });
@@ -397,8 +406,8 @@ function startCollectors() {
   scheduleReports();
 }
 
-function stopCollectors() {
-  try { workerHost.stop(); } catch (_) {}
+function stopCollectors({ discard = true } = {}) {
+  try { workerHost.stop({ discard }); } catch (_) {}
   apiServer.stop();
   try { mcpServer.stop(); } catch (_) {}
   if (summarizeTimer) clearInterval(summarizeTimer);
@@ -847,6 +856,8 @@ function registerIpc() {
   }));
 
   ipcMain.handle('set-config', (_e, patch) => {
+    const wasPaused = config.privacy.paused;
+    const wasAuthorized = config.authorized;
     // preserve real api key if masked
     if (patch.ai && typeof patch.ai.apiKey === 'string' && patch.ai.apiKey.startsWith('••••')) {
       patch.ai.apiKey = config.ai.apiKey;
@@ -859,9 +870,14 @@ function registerIpc() {
       return a;
     };
     config = merge(config, patch);
+    if ((wasPaused && !config.privacy.paused) ||
+        (wasAuthorized !== config.authorized && (wasAuthorized || config.privacy.captureSince))) {
+      config.privacy.captureSince = Date.now();
+    }
     saveConfig(config);
     applyBoot();
-    if (patch.api || patch.collectors || patch.privacy || patch.watchFolders) {
+    if (patch.api || patch.collectors || patch.privacy || patch.watchFolders ||
+        'authorized' in patch || 'startCollectingOnLaunch' in patch) {
       stopCollectors();
       if (config.authorized && config.startCollectingOnLaunch !== false) startCollectors();
     } else {
@@ -876,6 +892,9 @@ function registerIpc() {
   });
 
   ipcMain.handle('authorize', (_e, ok, collectorsPatch) => {
+    if (config.authorized !== !!ok && (config.authorized || config.privacy.captureSince)) {
+      config.privacy.captureSince = Date.now();
+    }
     config.authorized = !!ok;
     config.onboardingCompleted = !!ok;
     config.authorizedAt = ok ? new Date().toISOString() : null;
@@ -1005,18 +1024,9 @@ function registerIpc() {
   ipcMain.handle('search-fts', (_e, q) => store.searchFts(q, 50));
   ipcMain.handle('get-budget', () => workerHost.getBudget());
   ipcMain.handle('add-quick-note', (_e, payload) => {
-    const bus = workerHost.getBus();
-    if (bus) {
-      const notes = require('../collectors/notes');
-      // ensure bus on notes module
-      notes.start({ getConfig, bus });
-      notes.addQuickNote(payload || {});
-      return { ok: true };
-    }
-    // fallback direct store
     const id = store.insertActivity({
       type: 'note', started_at: Date.now(), app_name: '速记',
-      window_title: (payload && payload.title) || '速记',
+      window_title: (payload && payload.title) || `速记 ${new Date().toLocaleString('zh-CN')}`,
       content: (payload && payload.content) || '',
       meta: { quick: true, tags: (payload && payload.tags) || [] }
     });
@@ -1053,6 +1063,10 @@ function registerIpc() {
     if (typeof o.sensitiveDetection === 'boolean') config.privacy.sensitiveDetection = o.sensitiveDetection;
     if (typeof o.localOnly === 'boolean') config.privacy.localOnly = o.localOnly;
     if (typeof o.allowCloudVision === 'boolean') config.privacy.allowCloudVision = o.allowCloudVision;
+    if (Array.isArray(o.rules) || typeof o.sensitiveDetection === 'boolean' ||
+        typeof o.localOnly === 'boolean' || typeof o.allowCloudVision === 'boolean') {
+      workerHost.invalidateCaptures();
+    }
     if (typeof o.monthlyBudgetUsd === 'number') config.ai.monthlyBudgetUsd = Math.max(0, o.monthlyBudgetUsd);
     saveConfig(config); pro.audit('privacy', 'update-rules', null, o);
     return { ok: true };
@@ -1212,7 +1226,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => {
   app.isQuitting = true;
   try { globalShortcut.unregisterAll(); } catch (_) {}
-  stopCollectors();
+  stopCollectors({ discard: false });
   store.closeStore();
 });
 
