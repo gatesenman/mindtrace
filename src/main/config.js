@@ -45,6 +45,8 @@ const DEFAULTS = {
     autoRedact: true,
     pauseHotkey: 'CommandOrControl+Shift+M',
     onlyScreenshotApps: ['WeChat', 'WXWork', 'Feishu', 'DingTalk', '微信', '企业微信', '飞书', '钉钉'],
+    expandWindowOcr: false,
+    liveWindowVision: false,
     screenshotRetainDays: 14,
     activityRetainDays: 90,
     chatMaxMessages: 500,

@@ -40,7 +40,7 @@
   // Ctrl+1..9：总览 / 时间线 / 知识库 / 记忆 / 报告 / 问答 / 洞察 / 日历 / 待处理
   const ORDER = ['dashboard', 'timeline', 'kb', 'memory', 'knowledge', 'chat', 'insights', 'calendar', 'inbox'];
   window.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); showView(ORDER[Number(e.key) - 1]); }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && $('cmd-overlay').classList.contains('hidden')) { e.preventDefault(); e.stopImmediatePropagation(); navigateTo(ORDER[Number(e.key) - 1]); }
   }, true);
 
   async function refreshBadge() {

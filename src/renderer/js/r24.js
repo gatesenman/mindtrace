@@ -92,6 +92,7 @@
     let s; try { s = await mt.r24('mcp-status'); } catch (_) { return; }
     el.innerHTML = Object.entries(s.targets).map(([k, t]) => `<div class="mcp1-t"><div class="lg" style="background:${LG[k][1]}">${LG[k][0]}</div><div class="mt"><b>${esc(t.name)}</b><span class="${t.current ? 'ok' : ''}">${t.error ? esc(t.error) : t.current ? '已接入 · 重启该应用后生效' : t.installed ? '已接入（令牌已变化，建议更新）' : t.detected ? '已检测到，未接入' : '未检测到安装'}</span></div><button class="btn sm ${t.current ? '' : 'primary'}" data-mcp1="${k}">${t.current ? '重新写入' : '一键接入'}</button></div>`).join('');
     el.querySelectorAll('[data-mcp1]').forEach(b => b.onclick = async () => {
+      if (!confirm('此操作会写入所选客户端的配置，并启用带令牌的本机接入。客户端可能保存或同步查询结果。确定继续？')) return;
       b.disabled = true; const r = await mt.r24('mcp-install', { key: b.dataset.mcp1 });
       toastF(r.ok ? `已写入 ${r.name} 配置${r.backup ? '（原文件已备份）' : ''}，重启 ${r.name} 即可使用` : '接入失败：' + r.error);
       loadMcp1(); window.MTPro?.loadSettingsPro?.();

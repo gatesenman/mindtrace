@@ -1066,6 +1066,45 @@ function registerIpc() {
   ipcMain.handle('clear-chat', () => { store.run(`DELETE FROM chat_messages`); store.persist(); return { ok: true }; });
   // ── v2.2 pro ──
   const safe = fn => async (...a) => { try { return await fn(...a); } catch (e) { return { ok: false, error: e.message }; } };
+  const localVision = require('../ai/localVision');
+  let visionDownload;
+  ipcMain.handle('local-vision-status', safe(async () => ({
+    ok: true, ...await localVision.status(), model: localVision.MODEL, windows: process.platform === 'win32'
+  })));
+  ipcMain.handle('local-vision-install-page', safe(async () => {
+    await shell.openExternal(localVision.INSTALL_URL);
+    return { ok: true };
+  }));
+  ipcMain.handle('local-vision-pull', safe(async (event) => {
+    if (visionDownload) return { ok: false, error: '模型正在下载' };
+    const controller = new AbortController();
+    visionDownload = controller;
+    try {
+      const ready = await localVision.status(controller.signal);
+      if (!ready.running) return { ok: false, error: '请先安装并启动 Ollama' };
+      if (!ready.installed) {
+        await localVision.pull({
+          signal: controller.signal,
+          onProgress: progress => {
+            if (!event.sender.isDestroyed()) event.sender.send('local-vision-progress', progress);
+          }
+        });
+      }
+      return { ok: true };
+    } catch (e) {
+      if (controller.signal.aborted) return { ok: false, cancelled: true };
+      throw e;
+    } finally { visionDownload = null; }
+  }));
+  ipcMain.handle('local-vision-cancel', () => { visionDownload?.abort(); return { ok: true }; });
+  ipcMain.handle('local-vision-test', safe(async () => {
+    const { nativeImage } = require('electron');
+    const px = Buffer.alloc(96 * 96 * 4);
+    for (let i = 0; i < px.length; i += 4) { px[i + 2] = 255; px[i + 3] = 255; }
+    const image = nativeImage.createFromBitmap(px, { width: 96, height: 96 });
+    const description = await localVision.describe(image.toPNG(), { test: true });
+    return { ok: true, recognized: /红|紅|\bred\b/i.test(description), description };
+  }));
   ipcMain.handle('pro-audit', (_e, o) => pro.listAudit(o || {}));
   ipcMain.handle('pro-wipe-range', safe((_e, { from, to }) => { const r = pro.wipeRange(from, to); const c = v23.forget.cascadeRange(from, to); store.persist(true); return { ok: true, ...r, derived: c }; }));
   registerV23Ipc();
