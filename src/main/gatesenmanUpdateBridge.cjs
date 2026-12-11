@@ -3,26 +3,35 @@
  * Drop-in Electron bridge: version check + download latest Release asset + copyright About.
  * Copyright © 2026 gaosichun540（ken · https://x.com/gaosichun540）
  *
- * Usage from main:
- *   const { registerGatesenmanUpdates } = require('./gatesenmanUpdateBridge.cjs');
- *   registerGatesenmanUpdates({ app, BrowserWindow, Menu, dialog, shell, ipcMain, owner:'gatesenman', repo:'gitloom' });
  */
-const fs = require('fs');
+const { createWriteStream } = require('fs');
+const { mkdtemp, rm } = require('fs/promises');
 const os = require('os');
 const path = require('path');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
+const gate = require('../net/gate');
 const { checkForUpdate, COPYRIGHT } = require('./githubReleaseUpdate.js');
 
-async function downloadToTemp(url, filename) {
-  const dest = path.join(os.tmpdir(), filename || path.basename(new URL(url).pathname) || 'update.bin');
-  const res = await fetch(url, {
+async function downloadToTemp(url, filename, cfg) {
+  const res = await gate.gatedFetch(url, {
     headers: { 'User-Agent': 'gatesenman-updater', Accept: 'application/octet-stream' },
     redirect: 'follow',
     signal: AbortSignal.timeout(600000),
-  });
-  if (!res.ok) throw new Error(`下载失败 HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  fs.writeFileSync(dest, buf);
-  return dest;
+  }, { cfg, purpose: 'release:download' });
+  if (!res.ok || !res.body) {
+    await res.body?.cancel();
+    throw new Error(`下载失败（HTTP ${res.status}）`);
+  }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mindtrace-update-'));
+  const dest = path.join(dir, path.basename(filename));
+  try {
+    await pipeline(Readable.fromWeb(res.body), createWriteStream(dest));
+    return dest;
+  } catch (err) {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 function registerGatesenmanUpdates(opts) {
@@ -35,81 +44,94 @@ function registerGatesenmanUpdates(opts) {
     owner = 'gatesenman',
     repo,
     productName,
+    getConfig = () => ({}),
+    platform = process.platform,
+    arch = process.arch,
+    portable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
   } = opts;
   if (!app || !repo) throw new Error('registerGatesenmanUpdates requires app and repo');
   const title = productName || repo;
+  const packageKind = app.isPackaged && platform === 'win32' && arch === 'x64'
+    ? (portable ? 'portable' : 'setup')
+    : null;
 
   async function doCheck() {
-    return checkForUpdate({ owner, repo, currentVersion: app.getVersion() });
+    return checkForUpdate({ owner, repo, currentVersion: app.getVersion(), packageKind, cfg: getConfig() });
   }
 
-  async function doUpdateFlow(fromMenu = true) {
+  async function openReleaseLink(url) {
+    const verdict = gate.check(url, getConfig(), 'release:open');
+    if (!verdict.ok) {
+      gate.record(url, 'release:open', verdict);
+      throw new Error(verdict.reason);
+    }
+    await shell.openExternal(url);
+  }
+
+  async function showUpdateError(err) {
+    await dialog?.showMessageBox({
+      type: 'error',
+      title: `${title} — 更新失败`,
+      message: err.message,
+      detail: '请重新检查更新，或打开 GitHub Release 页面手动下载。',
+    });
+  }
+
+  async function promptForUpdate() {
     const info = await doCheck();
-    if (!info.ok) {
-      if (fromMenu && dialog) {
-        await dialog.showMessageBox({
-          type: 'warning',
-          title: `${title} — 检查更新`,
-          message: info.message,
-          detail: COPYRIGHT,
-        });
-      }
-      return info;
-    }
-    if (!info.available) {
-      if (fromMenu && dialog) {
-        await dialog.showMessageBox({
-          type: 'info',
-          title: `${title} — 检查更新`,
-          message: info.message,
-          detail: `当前版本：${info.current}\n最新版本：${info.latest || info.current}\n\n${COPYRIGHT}`,
-        });
-      }
-      return info;
-    }
-    const buttons = info.downloadUrl
-      ? ['下载并打开安装包', '打开 Release 页面', '取消']
-      : ['打开 Release 页面', '取消'];
-    let choice = 0;
-    if (fromMenu && dialog) {
-      const r = await dialog.showMessageBox({
-        type: 'info',
-        title: `${title} — 发现新版本`,
+    if (!dialog) return info;
+    if (!info.ok || !info.available) {
+      await dialog.showMessageBox({
+        type: info.ok ? 'info' : 'warning',
+        title: `${title} — 检查更新`,
         message: info.message,
-        detail: `当前：${info.current}\n最新：${info.latest}\n资源：${info.assetName || '（无匹配安装包，将打开发布页）'}\n\n${COPYRIGHT}`,
-        buttons,
-        defaultId: 0,
-        cancelId: buttons.length - 1,
       });
-      choice = r.response;
-    }
-    if (info.downloadUrl && choice === 0) {
-      try {
-        const file = await downloadToTemp(info.downloadUrl, info.assetName || undefined);
-        if (shell?.openPath) {
-          const err = await shell.openPath(file);
-          if (err && shell.openExternal) await shell.openExternal(info.releaseUrl || info.downloadUrl);
-        } else if (shell?.openExternal) {
-          await shell.openExternal(info.downloadUrl);
-        }
-      } catch (e) {
-        if (shell?.openExternal && info.releaseUrl) await shell.openExternal(info.releaseUrl);
-        if (dialog) {
-          await dialog.showMessageBox({
-            type: 'error',
-            title: `${title} — 更新失败`,
-            message: String(e && e.message ? e.message : e),
-            detail: '已尝试打开 Release 页面作为回退。\n' + COPYRIGHT,
-          });
-        }
-      }
       return info;
     }
-    if (shell?.openExternal && info.releaseUrl) {
-      const openIdx = info.downloadUrl ? 1 : 0;
-      if (!fromMenu || choice === openIdx) await shell.openExternal(info.releaseUrl);
+    const downloadLabel = packageKind === 'portable' ? '在浏览器下载便携版' : '下载并打开安装包';
+    const buttons = info.downloadUrl
+      ? [downloadLabel, '打开 Release 页面', '取消']
+      : ['打开 Release 页面', '取消'];
+    let detail = '请到发布页选择适合当前平台的文件。';
+    if (info.assetName) {
+      detail = info.assetName;
+      if (packageKind === 'portable') detail += '\n下载后，请先从托盘退出知迹，再运行新版。';
+    }
+    const { response } = await dialog.showMessageBox({
+      type: 'info',
+      title: `${title} — 发现新版本`,
+      message: info.message,
+      detail,
+      buttons,
+      defaultId: 0,
+      cancelId: buttons.length - 1,
+    });
+    try {
+      if (info.downloadUrl && response === 0) {
+        if (packageKind === 'portable') {
+          await openReleaseLink(info.downloadUrl);
+        } else {
+          const file = await downloadToTemp(info.downloadUrl, info.assetName, getConfig());
+          const err = await shell.openPath(file);
+          if (err) throw new Error(err);
+        }
+      } else if (response === (info.downloadUrl ? 1 : 0)) {
+        await openReleaseLink(info.releaseUrl);
+      }
+    } catch (err) {
+      await showUpdateError(err);
     }
     return info;
+  }
+
+  let activeFlow;
+  function doUpdateFlow() {
+    activeFlow ??= promptForUpdate().finally(() => { activeFlow = null; });
+    return activeFlow;
+  }
+
+  function showUpdates() {
+    void doUpdateFlow().catch((err) => console.warn('[gatesenman-update]', err));
   }
 
   async function showAbout() {
@@ -124,7 +146,7 @@ function registerGatesenmanUpdates(opts) {
 
   if (ipcMain && typeof ipcMain.handle === 'function') {
     ipcMain.handle('gatesenman:check-update', async () => doCheck());
-    ipcMain.handle('gatesenman:run-update', async () => doUpdateFlow(false));
+    ipcMain.handle('gatesenman:run-update', doUpdateFlow);
     ipcMain.handle('gatesenman:about', async () => {
       await showAbout();
       return { version: app.getVersion(), copyright: COPYRIGHT };
@@ -134,13 +156,15 @@ function registerGatesenmanUpdates(opts) {
 
   function buildHelpSubmenu() {
     return [
-      { label: '检查更新…', click: () => { void doUpdateFlow(true); } },
+      { label: '检查更新…', click: showUpdates },
       { label: '关于', click: () => { void showAbout(); } },
       { type: 'separator' },
       {
         label: '打开 GitHub Release',
         click: () => {
-          if (shell?.openExternal) void shell.openExternal(`https://github.com/${owner}/${repo}/releases/latest`);
+          void openReleaseLink(`https://github.com/${owner}/${repo}/releases/latest`)
+            .catch(showUpdateError)
+            .catch((err) => console.warn('[gatesenman-update]', err));
         },
       },
     ];
@@ -210,7 +234,7 @@ function registerGatesenmanUpdates(opts) {
   else if (app.whenReady) app.whenReady().then(installMenu).catch(() => installMenu());
   else installMenu();
 
-  return { doCheck, doUpdateFlow, showAbout, COPYRIGHT };
+  return { doCheck, doUpdateFlow, showUpdates, showAbout, COPYRIGHT };
 }
 
 module.exports = { registerGatesenmanUpdates, downloadToTemp, COPYRIGHT };

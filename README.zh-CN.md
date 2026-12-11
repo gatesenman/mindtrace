@@ -101,9 +101,9 @@ node scripts/mock-openai-server.js 3921
 
 ## 版本检查与更新
 
-- **当前版本**：见本仓库 `package.json` / `VERSION` / 应用关于对话框中的版本号。
-- **检查最新版**：打开 [GitHub Releases](https://github.com/gatesenman/mindtrace/releases/latest)，或在桌面应用中使用 **帮助 → 检查更新…**（若提供）。
-- **在线更新**：桌面安装版可从关于/帮助入口下载最新 Release 安装包并打开安装；库与 CLI 请使用对应包管理器或 `git pull` 后按文档重新安装。
+- 右键单击知迹的系统托盘图标，选择 **检查更新…**。也可以在浏览器中查看 [GitHub Releases](https://github.com/gatesenman/mindtrace/releases/latest)。
+- Windows x64 版会提供对应的下载选项。安装版下载后打开安装程序，便携版通过浏览器下载。下载新版便携版后，请先从托盘退出知迹，再运行新版。
+- 没有匹配的文件时，应用会提供发布页入口。启用「仅本地模式」时，应用会拦截更新请求。
 - **命令行检查（可选）**：
 
 ```bash
