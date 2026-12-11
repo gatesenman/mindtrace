@@ -584,7 +584,7 @@ async function testOnboarding() {
     const $ = id => {
       if (!elements.has(id)) {
         const classes = new Set();
-        elements.set(id, { dataset: {}, children: [], addEventListener() {}, setAttribute(name, value) { this[name] = value; }, classList: {
+      elements.set(id, { dataset: {}, children: [], addEventListener() {}, setAttribute(name, value) { this[name] = value; }, classList: {
           add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name),
           toggle(name, on) { if (on) classes.add(name); else classes.delete(name); }
         } });
@@ -611,7 +611,7 @@ async function testOnboarding() {
       window: { mindtrace, addEventListener() {} },
       viewed
     });
-    vm.runInContext(script + '\nshowView = view => viewed.push(view); toast = () => {}; bind();', context);
+    vm.runInContext(script + '\nshowView = navigateTo = view => viewed.push(view); toast = () => {}; bind();', context);
     await vm.runInContext('refreshState()', context);
     for (const id of Object.keys(config.collectors)) {
       $('ob-c-' + id).checked = choice === 'skip2' || (choice === 'next2-window' && id === 'window');
@@ -632,8 +632,8 @@ async function testOnboarding() {
     assert.deepEqual(config.collectors, { ...DEFAULTS.collectors, window: optedIn }, choice);
     if (!optedIn) {
       assert.equal($('status-text').textContent, '未授权采集', choice);
-      assert.equal($('pause-label').textContent, '去授权采集', choice);
-      assert.equal($('btn-pause')['aria-label'], '去授权采集', choice);
+      assert.equal($('capture-announcement').textContent, '未授权采集', choice);
+      assert.equal($('btn-pause')['aria-label'], '未授权采集，去授权采集', choice);
       assert.equal($('btn-authorize-collect').disabled, true, choice);
       await $('btn-pause').onclick();
       assert.equal(viewed.at(-1), 'collect', choice);

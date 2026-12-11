@@ -58,6 +58,39 @@ async function until(check) {
   assert.fail('Renderer did not apply the preference');
 }
 
+async function testShell(main, evaluate) {
+  main.setSize(1024, 680);
+  await until(() => evaluate('innerWidth === 1024 && innerHeight === 680'));
+  await evaluate('window.mindtrace.setConfig({ onboardingCompleted: true })');
+  await evaluate('refreshState()');
+  const measure = () => evaluate(`(() => {
+    const nav = document.getElementById('nav');
+    const settings = nav.querySelector('[data-view="ai"]');
+    const bounds = el => el.getBoundingClientRect();
+    return {
+      lastItemFits: bounds(settings).bottom <= bounds(nav).bottom,
+      toolbarFits: bounds(document.querySelector('.cmd-trigger')).right <= bounds(document.getElementById('btn-pause')).left &&
+          bounds(document.getElementById('net-pill')).right <= bounds(document.getElementById('win-min')).left &&
+          bounds(document.getElementById('win-close')).right <= innerWidth,
+      nativeScrollbars: [nav, document.querySelector('.main')].every(el =>
+        getComputedStyle(el).scrollbarWidth === 'auto' && getComputedStyle(el, '::-webkit-scrollbar').width === 'auto')
+    };
+  })()`);
+  const expected = { lastItemFits: true, toolbarFits: true, nativeScrollbars: true };
+  assert.deepEqual(await measure(), expected);
+  await evaluate('document.getElementById("btn-sidebar-toggle").click()');
+  assert.deepEqual(await measure(), expected);
+  await evaluate('document.getElementById("btn-sidebar-toggle").click()');
+  await evaluate('document.getElementById("btn-pause").click()');
+  assert.equal(await evaluate('document.body.dataset.view'), 'collect');
+  assert.equal((await evaluate('window.mindtrace.getState()')).config.authorized, false);
+  await evaluate('document.getElementById("net-pill").click()');
+  assert.equal(await evaluate('document.getElementById("tab-usage").getAttribute("aria-selected")'), 'true');
+  await until(() => evaluate('document.getElementById("net-pill-text").textContent === "仅本地"'));
+  assert.ok(await evaluate('document.querySelector("#panel-about #app-version-label").textContent.startsWith("v")'));
+  console.log('PASS native scrollbars, full sidebar and top-right actions at minimum window size');
+}
+
 async function run() {
   testLogin();
   require('../src/main/main');
@@ -71,9 +104,12 @@ async function run() {
   await until(() => evaluate('!!window.MTUX && !document.getElementById("desktop-theme").disabled'));
   assert.equal(await evaluate('document.getElementById("tab-general").getAttribute("aria-selected")'), 'true');
   assert.equal(await evaluate('document.getElementById("desktop-login").disabled'), true);
+  await testShell(main, evaluate);
 
-  const recall = require('../src/main/recallWindow').create();
-  await once(recall.webContents, 'did-finish-load');
+  const recallCreated = once(app, 'browser-window-created');
+  await evaluate('document.getElementById("recall-btn").click()');
+  const [, recall] = await recallCreated;
+  if (recall.webContents.isLoadingMainFrame()) await once(recall.webContents, 'did-finish-load');
   for (const theme of ['dark', 'light', 'system']) {
     assert.deepEqual(await write('theme', theme), { ok: true });
     assert.equal(nativeTheme.themeSource, theme);

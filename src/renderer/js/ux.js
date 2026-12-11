@@ -63,7 +63,7 @@
   if (pause) {
     const orig = pause.onclick;
     pause.onclick = async (e) => {
-      if (pause.dataset.mode === 'setup') { showView('collect'); return; }
+      if (pause.dataset.mode === 'setup') { await orig.call(pause, e); return; }
       const wasPaused = !!state?.config?.privacy?.paused;
       await orig.call(pause, e);
       if (!wasPaused) toast('已暂停采集', { type: 'info', action: { label: '撤销', run: async () => { await mt.setPaused(false); await refreshState(); toast('已恢复采集', { type: 'success' }); } } });

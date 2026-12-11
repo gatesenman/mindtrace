@@ -171,6 +171,7 @@ async function refreshState() {
   fillPresetSelect($('ob-ai-preset'), state.config.ai.provider);
   fillModelList('ai-', null); fillModelList('ob-ai-', null);
   updateStatus();
+  if (state.version) $('app-version-label').textContent = `v${state.version}`;
   $('ob-login-option').classList.toggle('hidden', !state.loginSupported);
   if (!state.config.onboardingCompleted) {
     $('onboarding').classList.remove('hidden');
@@ -192,25 +193,21 @@ function fillPresetSelect(sel, current) {
 }
 
 function updateStatus() {
-  const pill = $('status-pill');
+  const button = $('btn-pause');
+  const completed = state.config.onboardingCompleted;
   const paused = state.config.privacy.paused;
   const auth = state.config.authorized;
   const anyOn = Object.values(state.config.collectors || {}).some(Boolean);
-  if (!state.config.onboardingCompleted) {
-    pill.className = 'status-pill off'; $('status-text').textContent = '未就绪';
-  } else if (!auth) {
-    pill.className = 'status-pill off'; $('status-text').textContent = '未授权采集';
-  } else if (paused || !anyOn) {
-    pill.className = 'status-pill pause'; $('status-text').textContent = paused ? '已暂停' : '未开启采集项';
-  } else {
-    pill.className = 'status-pill on'; $('status-text').textContent = '采集中';
-  }
+  const status = !completed ? '未就绪' : !auth ? '未授权采集' : paused ? '已暂停' : !anyOn ? '未开启采集项' : '采集中';
   const action = !auth ? '去授权采集' : (paused ? '恢复采集' : (anyOn ? '暂停采集' : '去开启采集项'));
-  $('pause-label').textContent = action;
-  $('btn-pause').title = action;
-  $('btn-pause').setAttribute('aria-label', action);
-  $('status-pill').title = $('status-text').textContent;
-  $('btn-pause').dataset.mode = !auth || (!paused && !anyOn) ? 'setup' : (paused ? 'resume' : 'pause');
+  $('status-text').textContent = status;
+  const announcement = $('capture-announcement');
+  if (announcement.textContent !== status) announcement.textContent = status;
+  button.disabled = !completed;
+  button.title = `${status} · ${action}`;
+  button.setAttribute('aria-label', `${status}，${action}`);
+  button.dataset.status = !completed || !auth || (!paused && !anyOn) ? 'off' : (paused ? 'pause' : 'on');
+  button.dataset.mode = !auth || (!paused && !anyOn) ? 'setup' : (paused ? 'resume' : 'pause');
   $('collect-authorization').classList.toggle('hidden', auth);
   $('btn-authorize-collect').disabled = !anyOn;
   $('api-hint').textContent = `http://127.0.0.1:${state.apiPort}`;
@@ -760,7 +757,7 @@ function bind() {
   };
 
   $('btn-pause').onclick = async () => {
-    if ($('btn-pause').dataset.mode === 'setup') { showView('collect'); return; }
+    if ($('btn-pause').dataset.mode === 'setup') { navigateTo('collect'); return; }
     const next = !state.config.privacy.paused;
     await window.mindtrace.setPaused(next);
     await refreshState();
@@ -1120,10 +1117,6 @@ async function ask() {
   applyTheme();
   bind();
   await refreshState();
-  try {
-    const ver = await window.mindtrace.getAppVersion?.();
-    if (ver && $('app-version-label')) $('app-version-label').textContent = `v${ver} · Ctrl+Shift+M`;
-  } catch (_) {}
   showView('dashboard');
   window.addEventListener('resize', () => {
     if (document.querySelector('#view-dashboard:not(.hidden)') && window.MTCharts) {

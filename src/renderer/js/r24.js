@@ -9,9 +9,10 @@
     let s; try { s = await mt.r24('net-stats'); } catch (_) { return; }
     const pill = $('net-pill'), txt = $('net-pill-text');
     if (pill) {
-      pill.classList.toggle('local', s.external === 0);
-      pill.classList.toggle('blocked', s.blocked > 0);
-      txt.innerHTML = s.localOnly ? `仅本地 · 外发 <b>${s.external}</b> · 拦截 <b>${s.blocked}</b>` : `本日外发 <b>${s.external}</b> 次${s.blocked ? ` · 拦截 <b>${s.blocked}</b>` : ''}`;
+      pill.classList.toggle('local', s.localOnly === true);
+      txt.textContent = s.localOnly ? '仅本地' : '隐私';
+      pill.title = `查看出网账本 · 今日外发 ${s.external} 次 · 拦截 ${s.blocked} 次`;
+      pill.setAttribute('aria-label', `${txt.textContent}，${pill.title}`);
     }
     const led = $('net-ledger');
     if (led) {
@@ -42,7 +43,13 @@
   window.r24 = { refreshNet, refreshOcr, refreshSignal };
   document.addEventListener('DOMContentLoaded', () => {
     refreshNet(); setInterval(refreshNet, 15000);
-    $('net-pill')?.addEventListener('click', () => { document.querySelector('[data-view=ai]')?.click(); setTimeout(() => { document.querySelector('[data-stab=usage]')?.click(); refreshNet(); refreshOcr(); $('net-ledger')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 300); });
+    $('net-pill')?.addEventListener('click', async () => {
+      navigateTo('ai');
+      window.MTUX.settingsTab('usage');
+      refreshOcr();
+      $('net-ledger')?.scrollIntoView({ block: 'nearest' });
+      await refreshNet();
+    });
     document.querySelector('[data-view=collect]')?.addEventListener('click', () => setTimeout(refreshSignal, 150));
     document.querySelector('[data-view=ai]')?.addEventListener('click', () => setTimeout(() => { refreshNet(); refreshOcr(); }, 200));
   });
