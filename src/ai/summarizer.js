@@ -32,7 +32,8 @@ function docSection(acts) {
   } catch (_) { return ''; }
 }
 
-async function buildDailyJournal(cfg, dateStr) {
+async function buildDailyJournal(cfg, dateStr, { signal } = {}) {
+  signal?.throwIfAborted();
   const day = dayjs(dateStr || undefined);
   const from = day.startOf('day').valueOf();
   const to = day.endOf('day').valueOf();
@@ -47,7 +48,8 @@ async function buildDailyJournal(cfg, dateStr) {
   const { content } = await chatCompletion(cfg, [
     { role: 'system', content: prompts.systemKnowledge },
     { role: 'user', content: prompts.dailyJournal(day.format('YYYY-MM-DD'), stats, formatActivities(acts)) }
-  ]);
+  ], { signal });
+  signal?.throwIfAborted();
   const parsed = parseJsonLoose(content) || { title: day.format('YYYY-MM-DD'), summary: content, highlights: [] };
   store.upsertJournal({
     period: 'daily',
@@ -86,14 +88,16 @@ async function buildDailyJournal(cfg, dateStr) {
   return parsed;
 }
 
-async function extractCardsFromRecent(cfg, hours = 6) {
+async function extractCardsFromRecent(cfg, hours = 6, { signal } = {}) {
+  signal?.throwIfAborted();
   const from = Date.now() - hours * 3600 * 1000;
   const acts = store.all(`SELECT * FROM activities WHERE started_at>=? ORDER BY started_at DESC LIMIT 150`, [from]);
   if (!acts.length) return [];
   const { content } = await chatCompletion(cfg, [
     { role: 'system', content: prompts.systemKnowledge },
     { role: 'user', content: prompts.knowledgeCards(formatActivities(acts)) }
-  ]);
+  ], { signal });
+  signal?.throwIfAborted();
   const parsed = parseJsonLoose(content) || [];
   const list = Array.isArray(parsed) ? parsed : (parsed.cards || []);
   const ids = [];
@@ -207,12 +211,13 @@ async function clusterTopics(cfg) {
   return ids;
 }
 
-async function maybeAutoSummarize(cfg) {
+async function maybeAutoSummarize(cfg, session) {
+  if (!session.active()) return;
   if (!cfg.ai?.autoSummarize || !cfg.ai?.apiKey && !String(cfg.ai?.baseUrl || '').includes('11434')) return;
   try {
-    await extractCardsFromRecent(cfg, 2);
+    await extractCardsFromRecent(cfg, 2, { signal: session.signal });
   } catch (e) {
-    console.error('autoSummarize', e.message);
+    if (!session.signal.aborted) console.error('autoSummarize', e.message);
   }
 }
 

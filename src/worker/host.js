@@ -83,7 +83,11 @@ function start(opts = {}) {
   else collectorStatus.disabled('context');
 
   rollupTimer = setInterval(() => {
-    wiki.runIncrementalRollups(getConfig()).catch(e => appendLog('ERROR', 'rollup', e));
+    const session = collection.begin(getConfig);
+    if (!session.active()) return;
+    wiki.runIncrementalRollups(getConfig(), { signal: session.signal }).catch(e => {
+      if (!session.signal.aborted) appendLog('ERROR', 'rollup', e);
+    });
   }, 30 * 60 * 1000);
 
   started = true;

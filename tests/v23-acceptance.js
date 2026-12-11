@@ -3,11 +3,13 @@
  * 运行：./node_modules/.bin/electron tests/v23-acceptance.js --no-sandbox
  * 可选：先启动 mock：node scripts/mock-openai-server.js 3921（KB-14 使用）
  */
+process.env.TZ = 'Asia/Shanghai';
 const { app } = require('electron');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
-const UD = '/tmp/mt-v23-acc';
+const UD = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-v23-acc-'));
 const D = (s) => new Date(s + '+08:00').getTime();
 const ANCHOR = D('2026-10-12T22:30:00');
 const results = [];
@@ -15,7 +17,6 @@ const pass = (name, ok, detail = '') => { results.push({ name, ok: !!ok }); cons
 const get = (url) => new Promise((res) => http.get(url, r => { let d = ''; r.on('data', c => d += c); r.on('end', () => res({ status: r.statusCode, body: d })); }).on('error', e => res({ status: 0, body: e.message })));
 
 app.whenReady().then(async () => {
-  fs.rmSync(UD, { recursive: true, force: true }); fs.mkdirSync(UD, { recursive: true });
   app.setPath('userData', UD);
   const store = require('../src/main/store');
   await store.initStore({ dbPath: path.join(UD, 'mt.db') });
@@ -263,8 +264,6 @@ app.whenReady().then(async () => {
     /* ───── 集成 ───── */
     const cnt = inbox.counts();
     pass('INBOX 统一待处理（记忆/日程/合并/冲突）', cnt.memory > 0 && cnt.total >= cnt.memory, JSON.stringify(cnt));
-    const prof = memory.getProfile({});
-    pass('MCP get_profile 含开放承诺', prof.commitments.length > 0 && Object.keys(prof.profile).length > 0);
     const pro = require('../src/pro');
     const bk = path.join(UD, 'v23.mtbak'); pro.backup(bk, 'pw-123');
     const nb = { e: store.get(`SELECT COUNT(*) c FROM entities`).c, c: store.get(`SELECT COUNT(*) c FROM calendar_events`).c };
@@ -278,7 +277,14 @@ app.whenReady().then(async () => {
     const mcp = require('../src/mcp/server');
     const tools = (mcp.TOOLS || []).map(t => t.name);
     const J = (r) => JSON.parse(r.content[0].text);
+    const openTitle = '开放承诺测试：提交验收记录';
+    const doneTitle = '已完成承诺测试：整理验收记录';
+    calendar.create({ kind: 'commitment', title: openTitle, start_at: Date.now() + 86400000 });
+    calendar.create({ kind: 'commitment', title: doneTitle, start_at: Date.now() + 86400000, status: 'done' });
     const rp = J(await mcp.callTool('get_profile', {}));
+    pass('MCP get_profile 含开放承诺',
+      Object.keys(rp.profile).length > 0 && rp.commitments.some(x => x.startsWith(openTitle)) &&
+      !rp.commitments.some(x => x.startsWith(doneTitle)));
     const rr = J(await mcp.callTool('recall', { query: 'TypeScript', budget: 800 }));
     const rm = J(await mcp.callTool('remember', { text: '我喜欢用机械键盘写代码' }));
     const ra = J(await mcp.callTool('add_calendar_item', { title: '和王五对合同', time: '后天上午10点', kind: 'meeting' }));
@@ -290,5 +296,8 @@ app.whenReady().then(async () => {
   } catch (e) { console.error(e); pass('未捕获异常', false, e.stack); }
   const ok = results.filter(r => r.ok).length;
   console.log(`\nv2.3 acceptance: ${ok}/${results.length} passed (engine=${store.ftsStatus().mode})`);
+  require('../src/api/server').stop();
+  store.closeStore();
+  fs.rmSync(UD, { recursive: true, force: true });
   app.exit(ok === results.length ? 0 : 1);
 });

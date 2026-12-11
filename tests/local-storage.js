@@ -344,6 +344,100 @@ async function testInterruptedCollection(dir) {
   console.log('PASS interrupted collection, queued activity, document enrichment and backfill');
 }
 
+async function testAutomaticProcessing(dir) {
+  fs.mkdirSync(dir);
+  app.setPath('userData', dir);
+  storage.initialize();
+  await store.initStore({ encryptionKey: storage.keyFor('sqlite') });
+  const pipeline = require('../src/core/pipeline');
+  const summarizer = require('../src/ai/summarizer');
+  const wiki = require('../src/wiki/engine');
+  const pro = require('../src/pro');
+  const cfg = {
+    authorized: true,
+    privacy: { localOnly: true },
+    ai: { baseUrl: 'http://127.0.0.1:11434/v1', autoSummarize: true }
+  };
+  pro.init({ getConfig: () => cfg });
+  const startSession = () => collection.begin(() => cfg);
+  const originalFetch = globalThis.fetch;
+  const hour = Date.now() - 3600000;
+  const count = (table) => store.get(`SELECT COUNT(*) AS n FROM ${table}`).n;
+
+  // Simulate a response whose body finishes after pause and resume.
+  async function interrupt(run, output) {
+    let bodyReady;
+    let responseReceived;
+    const entered = new Promise(resolve => { responseReceived = resolve; });
+    globalThis.fetch = async (_url, { signal }) => ({
+      ok: true,
+      json: () => new Promise(resolve => {
+        bodyReady = () => resolve({ choices: [{ message: { content: JSON.stringify(output) } }] });
+        responseReceived(signal);
+      })
+    });
+    const running = run(startSession());
+    const signal = await entered;
+    cfg.privacy.paused = true;
+    workerHost.stop({ discard: true });
+    cfg.privacy.paused = false;
+    assert.equal(signal.aborted, true);
+    bodyReady();
+    return { running };
+  }
+
+  try {
+    store.insertActivity({
+      type: 'note', started_at: hour, app_name: '笔记', window_title: '自动处理测试',
+      content: '这是一段足够长的示例笔记，用来测试从活动整理知识时，系统能安全丢弃已经取消的模型任务。'
+    });
+    const extraction = await interrupt(({ signal }) => pipeline.run({ cfg, signal }), {
+      entities: [{ name: '临时结果不应入库', type: 'project', chunk: 'c0' }]
+    });
+    await assert.rejects(extraction.running, { name: 'AbortError' });
+    assert.equal(count('entities'), 0);
+    assert.equal(count('chunks'), 1);
+    assert.equal(store.get('SELECT extracted_at FROM chunks').extracted_at, null);
+    assert.equal(pipeline.lastRun(), null);
+
+    const autoSummary = await interrupt((session) => summarizer.maybeAutoSummarize(cfg, session), [
+      { title: '过期卡片', kind: 'note' }
+    ]);
+    await autoSummary.running;
+    assert.equal(count('knowledge_cards'), 0);
+
+    const hourly = await interrupt(({ signal }) => wiki.runIncrementalRollups(cfg, { signal }), {
+      headline: '过期小时卷', bullets: ['过期摘要']
+    });
+    await assert.rejects(hourly.running, { name: 'AbortError' });
+    const daily = await interrupt(({ signal }) => wiki.buildDayRollup(cfg, wiki.dayKey(hour), { signal }), {
+      title: '过期日报', summary: '过期摘要', learnings: ['过期学习记录']
+    });
+    await assert.rejects(daily.running, { name: 'AbortError' });
+    assert.equal(count('rollups'), 0);
+    assert.equal(count('wiki_pages'), 0);
+    assert.equal(count('journals'), 0);
+    assert.equal(count('knowledge_cards'), 0);
+
+    cfg.privacy.paused = true;
+    let requests = 0;
+    globalThis.fetch = async () => { requests++; return { ok: false, text: async () => '' }; };
+    await summarizer.maybeAutoSummarize(cfg, startSession());
+    assert.equal(requests, 0);
+
+    // Explicit runs can process saved records, including the batch left by the aborted job.
+    const manual = await pipeline.run({ cfg: { ai: {} } });
+    assert.equal(manual.batches, 1);
+    assert.ok(store.get('SELECT extracted_at FROM chunks').extracted_at);
+    assert.ok(await wiki.buildHourRollup({ ai: {} }, wiki.hourKey(hour)));
+    assert.equal(count('rollups'), 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    store.closeStore();
+  }
+  console.log('PASS automatic extraction, summary and rollup cancellation; manual processing still works');
+}
+
 app.whenReady().then(async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mindtrace-local-storage-'));
   let exitCode = 0;
@@ -353,6 +447,7 @@ app.whenReady().then(async () => {
     testFiles(path.join(root, 'files'));
     await testCollectors(path.join(root, 'collectors'));
     await testInterruptedCollection(path.join(root, 'interrupted'));
+    await testAutomaticProcessing(path.join(root, 'automatic-processing'));
   } catch (err) {
     console.error(err);
     exitCode = 1;

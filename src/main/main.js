@@ -29,6 +29,7 @@ const v23 = {
 };
 const { installProcessHandlers, appendLog, getLogPath, initLogger, readLogTail } = require('./logger');
 const localStorage = require('../privacy/localStorage');
+const collection = require('../privacy/collectionSession');
 
 let mainWindow = null;
 let tray = null;
@@ -449,6 +450,7 @@ function notifyReportReady(report, kind = 'daily') {
 function scheduleReports() {
   if (reportTimer) clearInterval(reportTimer);
   reportTimer = setInterval(() => {
+    if (!collection.begin(getConfig).active()) return;
     try {
       const now = new Date();
       // 每天 18:00–18:14 生成日报；周五同时生成周报
@@ -475,7 +477,7 @@ function scheduleSummarize() {
   if (summarizeTimer) clearInterval(summarizeTimer);
   const min = config.ai?.summarizeIntervalMin || 60;
   summarizeTimer = setInterval(() => {
-    summarizer.maybeAutoSummarize(config);
+    summarizer.maybeAutoSummarize(config, collection.begin(getConfig));
   }, Math.max(15, min) * 60 * 1000);
 }
 
@@ -731,14 +733,21 @@ function setDemoMode(on) {
 let pipelineBusy = false;
 async function runPipeline(trigger = 'manual') {
   if (pipelineBusy) return { skipped: true };
-  if (trigger !== 'manual' && (!config.authorized || config.v23?.autoPipeline === false)) return { skipped: true };
+  const session = trigger === 'manual' ? null : collection.begin(getConfig);
+  if (session && (!session.active() || config.v23?.autoPipeline === false)) return { skipped: true };
   pipelineBusy = true;
   try {
-    const r = await v23.pipeline.run({ cfg: config });
+    const r = await v23.pipeline.run({ cfg: config, signal: session?.signal });
     store.persist();
     mainWindow?.webContents.send('v23-changed', { trigger, summary: r });
     return r;
-  } catch (e) { appendLog('ERROR', 'pipeline', e); return { error: e.message }; } finally { pipelineBusy = false; }
+  } catch (e) {
+    if (session?.signal.aborted) return { skipped: true };
+    appendLog('ERROR', 'pipeline', e);
+    return { error: e.message };
+  } finally {
+    pipelineBusy = false;
+  }
 }
 function showReminder(n) {
   try {

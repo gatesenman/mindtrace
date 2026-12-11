@@ -22,6 +22,8 @@ function friendlyError(status, text, model) {
 }
 
 async function chatCompletion(cfg, messages, options = {}) {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const ai = cfg.ai || {};
   const baseUrl = String(ai.baseUrl || '').trim();
   if (!baseUrl) throw new Error('请先在 AI 设置中配置 API 地址');
@@ -46,18 +48,22 @@ async function chatCompletion(cfg, messages, options = {}) {
   const meta = { provider: ai.provider, model: body.model, purpose: options.purpose || 'chat', messages };
   let res;
   try {
-    res = await gate.gatedFetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: options.signal }, { cfg, purpose: 'llm:' + (options.purpose || 'chat') });
+    res = await gate.gatedFetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal }, { cfg, purpose: 'llm:' + (options.purpose || 'chat') });
   } catch (e) {
+    signal?.throwIfAborted();
     if (e.blocked) throw e;
     pro && pro.recordUsage({ ...meta, latency_ms: Date.now() - t0, ok: false, error: e.message });
     const err = new Error(`无法连接到 ${baseUrl}：${e.cause?.code || e.message}。请检查网络、代理或 Base URL。`); err.network = true; throw err;
   }
+  signal?.throwIfAborted();
   if (!res.ok) {
     const t = await res.text();
+    signal?.throwIfAborted();
     pro && pro.recordUsage({ ...meta, latency_ms: Date.now() - t0, ok: false, error: `HTTP ${res.status}` });
     const err = new Error(friendlyError(res.status, t, model)); err.status = res.status; err.raw = t.slice(0, 300); throw err;
   }
   const data = await res.json();
+  signal?.throwIfAborted();
   const msg = data.choices?.[0]?.message || {};
   const finish = data.choices?.[0]?.finish_reason;
   let content = typeof msg.content === 'string' ? msg.content : (Array.isArray(msg.content) ? msg.content.map(p => p.text || '').join('') : '');
