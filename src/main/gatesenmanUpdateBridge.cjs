@@ -61,10 +61,7 @@ function registerGatesenmanUpdates(opts) {
 
   async function openReleaseLink(url) {
     const verdict = gate.check(url, getConfig(), 'release:open');
-    if (!verdict.ok) {
-      gate.record(url, 'release:open', verdict);
-      throw new Error(verdict.reason);
-    }
+    if (!verdict.ok) throw new gate.BlockedError(verdict.reason);
     await shell.openExternal(url);
   }
 
@@ -73,7 +70,7 @@ function registerGatesenmanUpdates(opts) {
       type: 'error',
       title: `${title} — 更新失败`,
       message: err.message,
-      detail: '请重新检查更新，或打开 GitHub Release 页面手动下载。',
+      detail: err.code === 'LOCAL_ONLY' ? '' : '请重新检查更新，或打开 GitHub Release 页面手动下载。',
     });
   }
 
