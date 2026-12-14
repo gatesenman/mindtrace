@@ -224,7 +224,7 @@ app.whenReady().then(async () => {
     const before = store.get('SELECT COUNT(*) c FROM activities').c;
     pro.backup(bk, 'correct horse');
     const head = fs.readFileSync(bk).slice(0, 5).toString();
-    pass('backup-encrypted', head === 'MTBK2' && !fs.readFileSync(bk).includes(Buffer.from('低置信记忆已编辑')), head);
+    pass('backup-encrypted', head === 'MTBK3' && !fs.readFileSync(bk).includes(Buffer.from('低置信记忆已编辑')), head);
     let wrong = false; try { pro.restore(bk, 'wrong pass'); } catch (_) { wrong = true; }
     pass('restore-wrong-pass', wrong && store.get('SELECT COUNT(*) c FROM activities').c === before);
     store.run('DELETE FROM activities');

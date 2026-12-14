@@ -64,6 +64,12 @@ Suggestions:
 2. Recommended temperature `0.2–0.4` (more stable for structured summaries)  
 3. If you want to use screenshot image recognition
 
+## Backup and restore
+
+In **Settings → Encrypted backup and restore**, choose a passphrase of at least eight characters and export an `.mtbak` file. The file contains MindTrace records and available screenshots. Keep the passphrase somewhere safe. You will need it to restore the file.
+
+On the destination computer, enter the same passphrase, choose **Restore from backup**, and review the date, record counts, and screenshot availability before confirming. Restore replaces the current local records and screenshots. Export a fresh backup first if you need to keep those records. App settings, API keys, and original files imported from outside MindTrace need to be transferred separately. Older backups store screenshot paths and can reuse those images if the files are still in the local screenshots folder.
+
 ## Contributing
 
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security issues privately as described in [SECURITY.md](SECURITY.md), and follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) when participating.

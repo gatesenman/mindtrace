@@ -184,19 +184,50 @@
     mcpTab = c.dataset.mcp; if (mcpInfo) renderMcp(mcpInfo);
   });
   $('btn-mcp-copy').onclick = async () => { await navigator.clipboard.writeText(mcpConfig()); toast('已复制 MCP 配置（含令牌）'); };
-  $('btn-backup').onclick = async () => {
-    const pass = $('bk-pass').value;
-    if (pass.length < 8) return toast('口令至少 8 位');
-    const r = await mt.proBackup({ passphrase: pass });
-    if (r.canceled) return;
-    $('bk-status').textContent = r.ok ? `已导出 ${r.path || ''}（${Math.round((r.bytes || 0) / 1024)} KB）` : '导出失败：' + r.error;
+  const backupButton = $('btn-backup');
+  const restoreButton = $('btn-restore');
+  const backupPassword = $('bk-pass');
+  const backupStatus = $('bk-status');
+  function setBackupBusy(busy) {
+    backupButton.disabled = busy;
+    restoreButton.disabled = busy;
+    backupPassword.disabled = busy;
+  }
+  function missingImages(result) {
+    return result.missingImages ? `，缺失截图 ${result.missingImages} 个` : '';
+  }
+  backupButton.onclick = async () => {
+    if (backupPassword.value.length < 8) return toast('口令至少 8 位');
+    setBackupBusy(true);
+    backupStatus.textContent = '正在导出备份…';
+    try {
+      const result = await mt.proBackup({ passphrase: backupPassword.value });
+      if (result.canceled) backupStatus.textContent = '已取消导出';
+      else if (!result.ok) backupStatus.textContent = '导出失败：' + result.error;
+      else {
+        backupPassword.value = '';
+        backupStatus.textContent = `已导出 ${result.path}（含截图 ${result.images} 个${missingImages(result)}）`;
+      }
+    } catch (error) {
+      backupStatus.textContent = '导出失败：' + error.message;
+    } finally { setBackupBusy(false); }
   };
-  $('btn-restore').onclick = async () => {
-    if (!confirm('恢复将用备份内容替换当前全部数据，继续？')) return;
-    const r = await mt.proRestore({ passphrase: $('bk-pass').value });
-    if (r.canceled) return;
-    $('bk-status').textContent = r.ok ? '恢复完成，正在刷新…' : '恢复失败：' + r.error;
-    if (r.ok) setTimeout(() => location.reload(), 800);
+  restoreButton.onclick = async () => {
+    setBackupBusy(true);
+    backupStatus.textContent = '正在读取备份…';
+    try {
+      const result = await mt.proRestore({ passphrase: backupPassword.value });
+      if (result.canceled) backupStatus.textContent = '已取消恢复';
+      else if (!result.ok) backupStatus.textContent = '恢复失败：' + result.error;
+      else {
+        backupStatus.textContent = `恢复完成（已恢复截图 ${result.images} 个${missingImages(result)}），正在刷新…`;
+        setTimeout(() => location.reload(), 1800);
+        return;
+      }
+    } catch (error) {
+      backupStatus.textContent = '恢复失败：' + error.message;
+    }
+    setBackupBusy(false);
   };
   $('btn-diag').onclick = async () => { const r = await mt.proDiagnostics(); if (!r.canceled) toast(r.ok ? '诊断包已导出（密钥已脱敏）' : r.error); };
 

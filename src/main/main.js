@@ -1061,15 +1061,39 @@ function registerIpc() {
     return pro.analytics(o.from || d.getTime(), o.to || d.getTime() + 86400000);
   });
   ipcMain.handle('pro-weekly', () => pro.weeklyReview());
-  ipcMain.handle('pro-backup', safe(async (_e, { passphrase } = {}) => {
+  let backupInProgress = false;
+  const backupOperation = (fn) => safe(async (...args) => {
+    if (backupInProgress) return { ok: false, error: '已有备份或恢复操作正在进行' };
+    backupInProgress = true;
+    try { return await fn(...args); }
+    finally { backupInProgress = false; }
+  });
+  ipcMain.handle('pro-backup', backupOperation(async (_e, { passphrase } = {}) => {
+    if (typeof passphrase !== 'string' || passphrase.length < 8) throw new Error('备份口令至少 8 位');
     const r = await dialog.showSaveDialog(mainWindow, { title: '导出加密备份', defaultPath: `MindTrace-${new Date().toISOString().slice(0, 10)}.mtbak`, filters: [{ name: 'MindTrace 备份', extensions: ['mtbak'] }] });
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
     return { ok: true, ...pro.backup(r.filePath, passphrase) };
   }));
-  ipcMain.handle('pro-restore', safe(async (_e, { passphrase } = {}) => {
+  ipcMain.handle('pro-restore', backupOperation(async (_e, { passphrase } = {}) => {
     const r = await dialog.showOpenDialog(mainWindow, { title: '从备份恢复', properties: ['openFile'], filters: [{ name: 'MindTrace 备份', extensions: ['mtbak'] }] });
     if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
-    return { ok: true, ...pro.restore(r.filePaths[0], passphrase) };
+    const restore = pro.prepareRestore(r.filePaths[0], passphrase);
+    try {
+      const { counts, created_at, images, missingImages, version } = restore.summary;
+      const detail = [
+        `备份时间：${created_at === null ? '未知' : new Date(created_at).toLocaleString('zh-CN')}`,
+        `活动 ${counts.activities} 条，知识卡片 ${counts.knowledge_cards} 张，记忆 ${counts.memories} 条`,
+        `可恢复截图文件 ${images} 个${missingImages ? `，缺失 ${missingImages} 个` : ''}`,
+      ];
+      if (version === 2) detail.push('旧版备份仅保存截图路径，只能恢复这台电脑上仍存在的截图。');
+      detail.push('', '继续将替换当前的本地记录和截图。');
+      const confirmation = await dialog.showMessageBox(mainWindow, {
+        type: 'warning', title: '备份预览', message: '要用这份备份恢复数据吗？',
+        detail: detail.join('\n'), buttons: ['取消', '恢复并替换数据'], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (confirmation.response !== 1) return { ok: false, canceled: true };
+      return restore.apply();
+    } finally { restore.close(); }
   }));
   ipcMain.handle('pro-diagnostics', safe(async () => {
     const r = await dialog.showSaveDialog(mainWindow, { title: '导出诊断包', defaultPath: `MindTrace-diagnostics-${Date.now()}.json` });
@@ -1198,4 +1222,3 @@ try {
 } catch (e) {
   console.warn('[gatesenman-update] bridge failed', e);
 }
-

@@ -403,10 +403,10 @@
         <div class="grid two">
           <div class="card">
             <div class="card-head"><h3>加密备份与恢复</h3></div>
-            <p class="hint field">AES-256-GCM + scrypt 加密为 .mtbak 单文件。口令遗失将无法恢复。</p>
-            <div class="field"><label>备份口令</label><input type="password" id="bk-pass" class="input" placeholder="至少 8 位" /></div>
+            <p class="hint field">将本地记录和截图导出为一个加密的 .mtbak 文件。换机时用同一口令恢复，恢复前可预览内容。</p>
+            <div class="field"><label for="bk-pass">备份口令</label><input type="password" id="bk-pass" class="input" placeholder="导出时至少 8 位" autocomplete="off" /></div>
             <div class="row-btns"><button class="btn primary" id="btn-backup">导出加密备份</button><button class="btn" id="btn-restore">从备份恢复…</button><button class="btn ghost" id="btn-diag">导出诊断包</button></div>
-            <div class="tiny" id="bk-status" style="margin-top:8px"></div>
+            <div class="tiny" id="bk-status" role="status" style="margin-top:8px"></div>
           </div>
           <div class="card">
             <div class="card-head"><h3>MCP 集成</h3><span class="tag-pill" id="mcp-state">未启用</span></div>

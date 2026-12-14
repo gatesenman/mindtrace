@@ -87,6 +87,12 @@ node scripts/mock-openai-server.js 3921
 
 ```
 
+## 备份与恢复
+
+在 **设置 → 加密备份与恢复** 输入至少 8 位的口令，导出 `.mtbak` 文件。文件包含知迹记录和仍可读取的截图。请妥善保管口令，恢复时需要它。
+
+换机后输入相同口令，选择 **从备份恢复**，确认备份时间、记录数量和可恢复的截图。恢复会替换当前的本地记录和截图。如需保留当前记录，请先导出一份备份。应用设置、API 密钥和从外部导入的原始文件需另行迁移。旧版备份保存的是截图路径，只能复用本机截图目录中仍存在的文件。
+
 ## 贡献
 
 欢迎通过 Issue 和 Pull Request 参与，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。参与时请遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。

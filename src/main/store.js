@@ -142,6 +142,7 @@ async function initStore(opts = {}) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   db = await dbAdapter.open(dbPath, opts);
   db.exec(SCHEMA);
+  ensureObjects();
   initFts();
   dirty = true;
   persist(true);
@@ -172,12 +173,14 @@ function initFts() {
   }
   console.log(`[store] engine=${db.engine} fts=${ftsMode}`);
 }
-function reindexFts() {
+function reindexFts({ strict = false } = {}) {
   if (ftsMode === 'none') return 0;
-  run(`DELETE FROM fts_events`);
-  const rows = all(`SELECT id, window_title, content, url, file_path, app_name, type FROM activities`);
-  transaction(() => rows.forEach(r => indexActivityFts(r)));
-  return rows.length;
+  return transaction(() => {
+    run(`DELETE FROM fts_events`);
+    const rows = all(`SELECT id, window_title, content, url, file_path, app_name, type FROM activities`);
+    rows.forEach(r => indexActivityFts(r, strict));
+    return rows.length;
+  });
 }
 /** 删除活动前调用：按 rowid 清 FTS（避免按 id 全表扫描） */
 function deleteActivitiesFts(whereSql, params) {
@@ -185,7 +188,7 @@ function deleteActivitiesFts(whereSql, params) {
   try { run(`DELETE FROM fts_events WHERE rowid IN (SELECT rowid FROM activities WHERE ${whereSql})`, params); } catch (e) { ftsErrors.count++; ftsErrors.last = e.message; }
 }
 function ftsStatus() { return { engine: db?.engine, mode: ftsMode, errors: ftsErrors.count, lastError: ftsErrors.last }; }
-function transaction(fn) { const r = db.transaction(fn); schedulePersist(); return r; }
+function transaction(fn, opts) { const r = db.transaction(fn, opts); schedulePersist(); return r; }
 
 let dirty = false;
 let lastPersistAt = 0;
@@ -283,6 +286,7 @@ function setInsertPolicy(fn) { insertPolicy = typeof fn === 'function' ? fn : nu
 function setMemoryThreshold(v) { if (typeof v === 'number') memoryThreshold = v; }
 
 let _dedup = null, _objReady = false;
+function resetCaptureCaches() { _dedup = null; require('../core/noise').resetDedupe(); }
 function objDeduper() { if (!_dedup) { const { ObjectDeduper } = require('../core/signal'); _dedup = new ObjectDeduper(); } return _dedup; }
 function ensureObjects() { if (_objReady) return; for (const q of require('../core/signal').OBJECTS_SQL.split(';').map(x => x.trim()).filter(Boolean)) run(q); _objReady = true; }
 function signalStats() { return objDeduper().stats; }
@@ -677,7 +681,7 @@ function upsertRollup(r) {
   return id;
 }
 
-function indexActivityFts(row) {
+function indexActivityFts(row, strict = false) {
   if (ftsMode === 'none' || !row || !row.id) return;
   try {
     const rid = get(`SELECT rowid AS r FROM activities WHERE id=?`, [row.id])?.r;
@@ -689,6 +693,7 @@ function indexActivityFts(row) {
     ]);
   } catch (e) {
     ftsErrors.count++; ftsErrors.last = e.message;
+    if (strict) throw e;
     if (ftsErrors.count <= 3) console.error('[store] FTS write failed:', e.message);
   }
 }
@@ -769,7 +774,7 @@ function getDb() { return db; }
 module.exports = {
   initStore, persist, closeStore, getDbPath, pruneOldData, ftsStatus, reindexFts, deleteActivitiesFts, transaction, getDb,
   run, all, get,
-  insertActivity, signalStats, dedupContent, ensureObjects, updateActivityEnd, insertScreenshot, updateScreenshotDescription,
+  insertActivity, signalStats, dedupContent, ensureObjects, resetCaptureCaches, updateActivityEnd, insertScreenshot, updateScreenshotDescription,
   upsertKnowledgeCard, upsertJournal, addChatMessage,
   searchActivities, getTodayStats, getActivityById, getCardById, getJournalById, upsertTopic, clearDemoData,
   setInsertPolicy, setActivityHook, setMemoryThreshold, upsertWikiPage, upsertMemory, upsertRollup, searchFts, getRollups, listWiki, listMemories, insertActivityBatch, indexActivityFts
