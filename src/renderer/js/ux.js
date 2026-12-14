@@ -58,18 +58,6 @@
     if (orig) b.onclick = async (e) => { busy(b, true); try { await orig.call(b, e); } finally { busy(b, false); } };
   });
 
-  /* ── 暂停：带撤销 ── */
-  const pause = $('btn-pause');
-  if (pause) {
-    const orig = pause.onclick;
-    pause.onclick = async (e) => {
-      if (pause.dataset.mode === 'setup') { await orig.call(pause, e); return; }
-      const wasPaused = !!state?.config?.privacy?.paused;
-      await orig.call(pause, e);
-      if (!wasPaused) toast('已暂停采集', { type: 'info', action: { label: '撤销', run: async () => { await mt.setPaused(false); await refreshState(); toast('已恢复采集', { type: 'success' }); } } });
-    };
-  }
-
   /* ── 采集中心：单表 + 行内开关 + 自动保存 ── */
   const COLLECTORS = [
     ['window', '窗口与应用时间线', '前台应用、窗口标题、停留时长与 AFK'],
@@ -131,6 +119,7 @@
   const desktopControls = {
     theme: $('desktop-theme'),
     login: $('desktop-login'),
+    startCollectingOnLaunch: $('desktop-start-collection'),
     closeBehavior: $('desktop-close'),
     desktopNotifications: $('desktop-notifications')
   };
@@ -143,6 +132,7 @@
       const p = await mt.getDesktopPreferences();
       if (request !== desktopRequest) return;
       desktopControls.theme.value = p.theme;
+      desktopControls.startCollectingOnLaunch.checked = p.startCollectingOnLaunch;
       desktopControls.closeBehavior.value = p.closeBehavior;
       desktopControls.desktopNotifications.checked = p.desktopNotifications;
       desktopControls.login.checked = p.login.enabled;

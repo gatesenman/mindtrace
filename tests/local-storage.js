@@ -578,7 +578,7 @@ async function testTimelinePrivacy(dir) {
 
 async function testOnboarding() {
   const script = fs.readFileSync(path.join(__dirname, '../src/renderer/js/app.js'), 'utf8').split('(async function init()')[0];
-  for (const choice of ['skip2', 'next2-none', 'next2-window']) {
+  for (const choice of ['skip2', 'next2-none', 'next2-window', 'next2-window-manual']) {
     const config = structuredClone(DEFAULTS);
     const elements = new Map();
     const $ = id => {
@@ -594,8 +594,9 @@ async function testOnboarding() {
     const authorization = [];
     const login = [];
     const viewed = [];
+    let waitingForStart = false;
     const mindtrace = {
-      getState: async () => ({ config, loginSupported: choice !== 'next2-none' }),
+      getState: async () => ({ config, waitingForStart, loginSupported: choice !== 'next2-none' }),
       getPresets: async () => ({}),
       onStatus() {},
       setConfig: async patch => {
@@ -603,7 +604,12 @@ async function testOnboarding() {
           config[key] = value && typeof value === 'object' ? { ...config[key], ...value } : value;
         }
       },
-      authorize: async ok => { authorization.push(ok); config.authorized = ok; return { ok: true }; },
+      authorize: async (ok, _collectors, startNow = true) => {
+        authorization.push([ok, startNow]);
+        config.authorized = ok;
+        waitingForStart = !startNow;
+        return { ok: true };
+      },
       setDesktopPreference: async (key, value) => { login.push([key, value]); return { ok: true }; }
     };
     const context = vm.createContext({
@@ -613,11 +619,13 @@ async function testOnboarding() {
     });
     vm.runInContext(script + '\nshowView = navigateTo = view => viewed.push(view); toast = () => {}; bind();', context);
     await vm.runInContext('refreshState()', context);
+    const optedIn = choice.startsWith('next2-window');
+    const startNow = choice !== 'next2-window-manual';
     for (const id of Object.keys(config.collectors)) {
-      $('ob-c-' + id).checked = choice === 'skip2' || (choice === 'next2-window' && id === 'window');
+      $('ob-c-' + id).checked = choice === 'skip2' || (optedIn && id === 'window');
     }
-    $('ob-start').checked = true;
-    $('ob-boot').checked = choice !== 'next2-window';
+    $('ob-start').checked = startNow;
+    $('ob-boot').checked = !optedIn;
     $('ob-next1').onclick();
     $(choice === 'skip2' ? 'ob-skip2' : 'ob-next2').onclick();
     $('ob-skip3').onclick();
@@ -625,9 +633,9 @@ async function testOnboarding() {
     assert.equal(config.onboardingCompleted, true, choice);
     assert.ok($('onboarding').classList.contains('hidden'), choice);
     assert.equal(viewed.at(-1), 'dashboard', choice);
-    const optedIn = choice === 'next2-window';
     assert.equal(config.authorized, optedIn, choice);
-    assert.deepEqual(authorization, optedIn ? [true] : [], choice);
+    assert.equal(config.startCollectingOnLaunch, startNow, choice);
+    assert.deepEqual(authorization, optedIn ? [[true, startNow]] : [], choice);
     assert.deepEqual(login, choice === 'skip2' ? [['login', true]] : [], choice);
     assert.deepEqual(config.collectors, { ...DEFAULTS.collectors, window: optedIn }, choice);
     if (!optedIn) {
@@ -642,8 +650,10 @@ async function testOnboarding() {
       assert.equal(config.authorized, false, choice);
       assert.equal($('btn-authorize-collect').disabled, false, choice);
       await $('btn-authorize-collect').onclick();
-      assert.deepEqual(authorization, [true], choice);
+      assert.deepEqual(authorization, [[true, true]], choice);
       assert.ok($('collect-authorization').classList.contains('hidden'), choice);
+    } else {
+      assert.equal($('status-text').textContent, startNow ? '采集中' : '等待开始采集', choice);
     }
   }
   console.log('PASS onboarding completes without collection consent, with later explicit authorization available');

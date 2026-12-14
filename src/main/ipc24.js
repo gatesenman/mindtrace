@@ -53,7 +53,7 @@ function register(ctx) {
   // ── R3：首日见效（回填 + 7 天回顾） ──
   const bf = require('../core/backfill');
   ipcMain.handle('r24-backfill', async (e, { days = 7 } = {}) => {
-    const r = await bf.run({ getConfig, days, onProgress: (p) => { try { e.sender.send('r24-backfill-progress', p); } catch (_) {} } });
+    const r = await bf.run({ getConfig: ctx.getCollectionConfig, days, onProgress: (p) => { try { e.sender.send('r24-backfill-progress', p); } catch (_) {} } });
     if (r.ok) { const c = getConfig(); c.backfillDoneAt = Date.now(); ctx.saveConfig && ctx.saveConfig(); pro && pro.audit('backfill', 'run', `${days}d`, { total: r.total }); }
     return r;
   });

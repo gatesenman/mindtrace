@@ -198,16 +198,22 @@ function updateStatus() {
   const paused = state.config.privacy.paused;
   const auth = state.config.authorized;
   const anyOn = Object.values(state.config.collectors || {}).some(Boolean);
-  const status = !completed ? '未就绪' : !auth ? '未授权采集' : paused ? '已暂停' : !anyOn ? '未开启采集项' : '采集中';
-  const action = !auth ? '去授权采集' : (paused ? '恢复采集' : (anyOn ? '暂停采集' : '去开启采集项'));
+  let status = '未就绪', action = '', mode = 'setup', tone = 'off';
+  if (completed) {
+    if (!auth) [status, action] = ['未授权采集', '去授权采集'];
+    else if (!anyOn) [status, action] = ['未开启采集项', '去开启采集项'];
+    else if (paused) [status, action, mode, tone] = ['已暂停', '恢复采集', 'resume', 'pause'];
+    else if (state.waitingForStart) [status, action, mode] = ['等待开始采集', '开始采集', 'resume'];
+    else [status, action, mode, tone] = ['采集中', '暂停采集', 'pause', 'on'];
+  }
   $('status-text').textContent = status;
   const announcement = $('capture-announcement');
   if (announcement.textContent !== status) announcement.textContent = status;
   button.disabled = !completed;
-  button.title = `${status} · ${action}`;
-  button.setAttribute('aria-label', `${status}，${action}`);
-  button.dataset.status = !completed || !auth || (!paused && !anyOn) ? 'off' : (paused ? 'pause' : 'on');
-  button.dataset.mode = !auth || (!paused && !anyOn) ? 'setup' : (paused ? 'resume' : 'pause');
+  button.title = action ? `${status} · ${action}` : status;
+  button.setAttribute('aria-label', action ? `${status}，${action}` : status);
+  button.dataset.status = tone;
+  button.dataset.mode = mode;
   $('collect-authorization').classList.toggle('hidden', auth);
   $('btn-authorize-collect').disabled = !anyOn;
   $('api-hint').textContent = `http://127.0.0.1:${state.apiPort}`;
@@ -740,12 +746,13 @@ function bind() {
   };
   $('ob-finish').onclick = async () => {
     const optedIn = Object.values(obCollectors).some(Boolean);
+    const startNow = $('ob-start').checked;
     await window.mindtrace.setConfig({
       collectors: obCollectors,
-      startCollectingOnLaunch: $('ob-start').checked,
+      startCollectingOnLaunch: startNow,
       onboardingCompleted: true
     });
-    if (optedIn) await window.mindtrace.authorize(true);
+    if (optedIn) await window.mindtrace.authorize(true, undefined, startNow);
     let loginError;
     if (state.loginSupported && $('ob-boot').checked) {
       try { loginError = (await window.mindtrace.setDesktopPreference('login', true)).error; }
@@ -756,17 +763,35 @@ function bind() {
     showView('dashboard');
   };
 
-  $('btn-pause').onclick = async () => {
-    if ($('btn-pause').dataset.mode === 'setup') { navigateTo('collect'); return; }
-    const next = !state.config.privacy.paused;
-    await window.mindtrace.setPaused(next);
-    await refreshState();
-    toast(next ? '已暂停采集' : '已恢复采集');
+  let capturePending = false;
+  async function changeCapturePause(paused) {
+    if (capturePending) return;
+    capturePending = true;
+    const starting = state.waitingForStart && !state.config.privacy.paused;
+    try {
+      const result = await window.mindtrace.setPaused(paused);
+      await refreshState();
+      if (!result.ok) return toast(result.error, { type: 'error' });
+      if (paused) {
+        toast('已暂停采集', { type: 'info', action: { label: '撤销', run: () => changeCapturePause(false) } });
+      } else {
+        toast(starting ? '已开始采集' : '已恢复采集');
+      }
+    } catch (_) {
+      toast('无法切换采集状态', { type: 'error' });
+    } finally {
+      capturePending = false;
+    }
+  }
+  $('btn-pause').onclick = () => {
+    const mode = $('btn-pause').dataset.mode;
+    if (mode === 'setup') { navigateTo('collect'); return; }
+    return changeCapturePause(mode === 'pause');
   };
   $('btn-theme').onclick = () => {
     navigateTo('ai');
     window.MTUX?.settingsTab('general');
-    if (!$('view-dashboard').classList.contains('hidden')) loadDashboard();
+    $('tab-general')?.focus();
   };
   $('btn-seed').onclick = async () => {
     const next = !state.config.demoMode;

@@ -47,7 +47,7 @@
       navigateTo('ai');
       window.MTUX.settingsTab('usage');
       refreshOcr();
-      $('net-ledger')?.scrollIntoView({ block: 'nearest' });
+      $('net-ledger')?.focus();
       await refreshNet();
     });
     document.querySelector('[data-view=collect]')?.addEventListener('click', () => setTimeout(refreshSignal, 150));

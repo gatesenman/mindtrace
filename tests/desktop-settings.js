@@ -58,6 +58,52 @@ async function until(check) {
   assert.fail('Renderer did not apply the preference');
 }
 
+async function testCapture(evaluate) {
+  const worker = require('../src/worker/host');
+  const readButton = () => evaluate(`(() => {
+    const button = document.getElementById('btn-pause');
+    return [button.textContent.trim(), document.getElementById('capture-announcement').textContent,
+      button.title, button.getAttribute('aria-label'), button.dataset.mode, button.dataset.status, button.disabled];
+  })()`);
+  async function expectButton(status, action, mode, tone, running) {
+    await until(async () => (await readButton())[0] === status);
+    assert.deepEqual(await readButton(), [status, status, status + ' · ' + action, status + '，' + action, mode, tone, false]);
+    assert.equal(worker.isStarted(), running);
+  }
+  const click = () => evaluate('document.getElementById("btn-pause").click()');
+
+  await expectButton('等待开始采集', '开始采集', 'resume', 'off', false);
+  assert.equal((await evaluate('window.mindtrace.getState()')).config.privacy.paused, false);
+  assert.equal((await evaluate('window.mindtrace.r24("backfill", { days: 1 })')).ok, false);
+  await evaluate('window.mindtrace.setConfig({ privacy: { idleThresholdSec: 180 } })');
+  await expectButton('等待开始采集', '开始采集', 'resume', 'off', false);
+  await click();
+  await expectButton('采集中', '暂停采集', 'pause', 'on', true);
+  for (const enabled of [true, false]) {
+    assert.deepEqual(await evaluate(`window.mindtrace.setDesktopPreference('startCollectingOnLaunch', ${enabled})`), { ok: true });
+    await expectButton('采集中', '暂停采集', 'pause', 'on', true);
+  }
+  await evaluate('window.mindtrace.setConfig({ privacy: { idleThresholdSec: 240 } })');
+  await expectButton('采集中', '暂停采集', 'pause', 'on', true);
+  await click();
+  await expectButton('已暂停', '恢复采集', 'resume', 'pause', false);
+  await evaluate('document.getElementById("net-pill").click()');
+  assert.equal(await evaluate('document.activeElement.id'), 'net-ledger');
+  await click();
+  await expectButton('采集中', '暂停采集', 'pause', 'on', true);
+
+  await evaluate('window.mindtrace.setConfig({ collectors: { downloads: false } })');
+  await until(async () => (await readButton())[0] === '未开启采集项');
+  assert.deepEqual((await readButton()).slice(1), ['未开启采集项', '未开启采集项 · 去开启采集项',
+    '未开启采集项，去开启采集项', 'setup', 'off', false]);
+  await click();
+  assert.equal(await evaluate('document.body.dataset.view'), 'collect');
+  await evaluate('window.mindtrace.setConfig({ authorized: false, onboardingCompleted: false })');
+  await until(async () => (await readButton())[0] === '未就绪');
+  assert.deepEqual(await readButton(), ['未就绪', '未就绪', '未就绪', '未就绪', 'setup', 'off', true]);
+  console.log('PASS startup collection disabled, manual start, live settings changes, pause/resume and disabled sources');
+}
+
 async function testShell(main, evaluate) {
   main.setSize(1024, 680);
   await until(() => evaluate('innerWidth === 1024 && innerHeight === 680'));
@@ -86,13 +132,46 @@ async function testShell(main, evaluate) {
   assert.equal((await evaluate('window.mindtrace.getState()')).config.authorized, false);
   await evaluate('document.getElementById("net-pill").click()');
   assert.equal(await evaluate('document.getElementById("tab-usage").getAttribute("aria-selected")'), 'true');
+  assert.equal(await evaluate('document.activeElement.id'), 'net-ledger');
   await until(() => evaluate('document.getElementById("net-pill-text").textContent === "仅本地"'));
   assert.ok(await evaluate('document.querySelector("#panel-about #app-version-label").textContent.startsWith("v")'));
-  console.log('PASS native scrollbars, full sidebar and top-right actions at minimum window size');
+
+  main.webContents.setZoomFactor(2);
+  await until(() => evaluate('innerWidth === 512'));
+  const zoomed = await measure();
+  assert.equal(zoomed.toolbarFits, true);
+  assert.equal(zoomed.nativeScrollbars, true);
+  await evaluate('document.getElementById("btn-sidebar-toggle").focus()');
+  function key(keyCode) {
+    main.webContents.sendInputEvent({ type: 'keyDown', keyCode });
+    main.webContents.sendInputEvent({ type: 'keyUp', keyCode });
+  }
+  const active = id => until(() => evaluate(`document.activeElement.id === '${id}'`));
+  for (const id of ['btn-cmd-open', 'btn-pause', 'recall-btn', 'net-pill', 'btn-theme', 'win-min', 'win-max', 'win-close']) {
+    key('Tab');
+    await active(id);
+    assert.equal(await evaluate('document.activeElement.matches(":focus-visible")'), true);
+    if (id === 'btn-cmd-open') {
+      key('Space');
+      await active('cmd-input');
+      key('Escape');
+      await active('btn-cmd-open');
+    }
+  }
+  main.webContents.setZoomFactor(1);
+  console.log('PASS native scrollbars, full sidebar, and keyboard-accessible toolbar at 100% and 200% zoom');
 }
 
 async function run() {
   testLogin();
+  await app.whenReady();
+  const { DEFAULTS, loadConfig, saveConfig } = require('../src/main/config');
+  const downloadFolder = path.join(root, 'downloads');
+  fs.mkdirSync(downloadFolder);
+  saveConfig({
+    ...structuredClone(DEFAULTS), authorized: true, onboardingCompleted: true,
+    startCollectingOnLaunch: false, collectors: { ...DEFAULTS.collectors, downloads: true }, downloadFolder
+  });
   require('../src/main/main');
   const [, main] = await mainCreated;
   await once(main, 'ready-to-show');
@@ -104,6 +183,8 @@ async function run() {
   await until(() => evaluate('!!window.MTUX && !document.getElementById("desktop-theme").disabled'));
   assert.equal(await evaluate('document.getElementById("tab-general").getAttribute("aria-selected")'), 'true');
   assert.equal(await evaluate('document.getElementById("desktop-login").disabled'), true);
+  assert.equal(await evaluate('document.getElementById("desktop-start-collection").checked'), false);
+  await testCapture(evaluate);
   await testShell(main, evaluate);
 
   const recallCreated = once(app, 'browser-window-created');
@@ -119,16 +200,19 @@ async function run() {
   }
   assert.equal((await write('theme', 'invalid')).ok, false);
   assert.equal((await write('authorized', true)).ok, false);
+  assert.equal((await write('startCollectingOnLaunch', 'true')).ok, false);
   assert.equal((await evaluate('window.mindtrace.getState()')).config.authorized, false);
   assert.deepEqual(await write('theme', 'dark'), { ok: true });
   assert.deepEqual(await write('desktopNotifications', false), { ok: true });
+  assert.deepEqual(await write('startCollectingOnLaunch', true), { ok: true });
   assert.deepEqual(await read(), {
-    theme: 'dark', closeBehavior: 'tray', desktopNotifications: false,
+    theme: 'dark', startCollectingOnLaunch: true, closeBehavior: 'tray', desktopNotifications: false,
     login: { supported: false, enabled: false, requiresApproval: false }
   });
-  const persisted = require('../src/main/config').loadConfig();
+  const persisted = loadConfig();
   assert.equal(persisted.theme, 'dark');
   assert.equal(persisted.desktopNotifications, false);
+  assert.equal(persisted.startCollectingOnLaunch, true);
   assert.equal(persisted.authorized, false);
   assert.equal(persisted.privacy.paused, false);
   console.log('PASS shared native theme, system mode, validation and encrypted desktop preferences');
@@ -137,7 +221,7 @@ async function run() {
   assert.equal(main.isDestroyed(), false);
   assert.equal(main.isVisible(), false);
   assert.deepEqual(await write('closeBehavior', 'quit'), { ok: true });
-  assert.equal(require('../src/main/config').loadConfig().closeBehavior, 'quit');
+  assert.equal(loadConfig().closeBehavior, 'quit');
   quittingFromClose = true;
   main.close();
 }
