@@ -5,10 +5,12 @@
  * https://learn.microsoft.com/en-us/windows/client-management/recall-sensitive-information-filtering
  * 本机规则匹配（无 NPU / MCE），命中则脱敏或整条丢弃。
  */
+const CALENDAR_LINK_SECRET = /\bmtcal_[0-9a-f]{48}\b/gi;
+
 function redactText(text, opts = {}) {
   if (!text || typeof text !== 'string') return text;
-  if (opts.autoRedact === false) return text;
-  let t = text;
+  let t = text.replace(CALENDAR_LINK_SECRET, '[敏感-Key]');
+  if (opts.autoRedact === false) return t;
   // China ID
   t = t.replace(/\b\d{17}[\dXx]\b/g, '[敏感-证件号]');
   // Passport-ish
@@ -70,6 +72,9 @@ function detectSensitive(text, { title = '', url = '', app = '' } = {}) {
 
 /** 是否应整条丢弃（对齐 Recall 默认敏感过滤） */
 function shouldDropCapture(row, cfg = {}) {
+  if (`${row.content || ''} ${row.window_title || row.title || ''} ${row.url || ''}`.search(CALENDAR_LINK_SECRET) >= 0) {
+    return { drop: true, hits: ['api-key'] };
+  }
   if (cfg.privacy && cfg.privacy.sensitiveDetection === false) return { drop: false, hits: [] };
   const hits = detectSensitive(row.content || '', {
     title: row.window_title || row.title || '',

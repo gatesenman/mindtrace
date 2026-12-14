@@ -6,6 +6,7 @@ const evidence = require('../common/evidence');
 const bigram = require('../common/bigram');
 const U = require('../common/util');
 const blocks = require('./blocks');
+const { detectSensitive, redactText } = require('../privacy/redact');
 
 const KIND_LABEL = { meeting: '会议', todo: '待办', deadline: '截止', reminder: '提醒', commitment: '承诺', focus: '专注', event: '事件' };
 const H2 = 2 * 3600000;
@@ -141,7 +142,8 @@ function dueReminders(now = Date.now()) {
     return leads.some(m => e.start_at - m * 60000 <= now);
   });
 }
-function tick(now = Date.now()) {
+function tick(now = Date.now(), session) {
+  if (session && !session.active()) return [];
   const due = dueReminders(now);
   for (const e of due) {
     store.run(`UPDATE calendar_events SET reminded_at=?, snooze_until=NULL WHERE id=?`, [now, e.id]);
@@ -174,9 +176,30 @@ function toIcs(events, { name = '知迹 MindTrace' } = {}) {
   L.push('END:VCALENDAR');
   return L.map(fold).join('\r\n') + '\r\n';
 }
-function exportIcs({ includeProposed = false } = {}) {
+function subscriptionEvents(rows, cfg) {
+  const { evaluatePolicy } = require('../pro');
+  const excluded = new Set();
+  const sources = store.all(`SELECT e.owner_id, c.privacy_level, a.app_name, a.process_name, a.window_title, a.url, a.meta
+    FROM evidence e LEFT JOIN chunks c ON c.id=e.chunk_id LEFT JOIN activities a ON a.id=e.event_id
+    WHERE e.owner_type='calendar'`);
+  for (const source of sources) {
+    let meta = {};
+    try { meta = JSON.parse(source.meta || '{}') || {}; } catch (_) {}
+    if ((source.privacy_level && source.privacy_level !== 'full') || meta.sensitive ||
+        ['private', 'excluded'].includes(meta.privacy) || evaluatePolicy(source, cfg).mode !== 'full') {
+      excluded.add(source.owner_id);
+    }
+  }
+  return rows.filter(e => {
+    const app = e.source_app || '';
+    if (excluded.has(e.id) || evaluatePolicy({ app_name: app, window_title: e.title }, cfg).mode !== 'full') return false;
+    return [e.title, e.notes, e.location].every(value =>
+      !value || (detectSensitive(value, { title: e.title, app }).length === 0 && redactText(value) === value));
+  });
+}
+function exportIcs({ includeProposed = false, subscriptionConfig } = {}) {
   const rows = store.all(`SELECT * FROM calendar_events WHERE layer='plan' AND status IN (${includeProposed ? "'confirmed','proposed','done'" : "'confirmed','done'"}) AND start_at IS NOT NULL ORDER BY start_at`);
-  return toIcs(rows);
+  return toIcs(subscriptionConfig ? subscriptionEvents(rows, subscriptionConfig) : rows);
 }
 function stats() { const g = (s) => store.get(s)?.c || 0; return { proposed: g(`SELECT COUNT(*) c FROM calendar_events WHERE status='proposed'`), confirmed: g(`SELECT COUNT(*) c FROM calendar_events WHERE status='confirmed'`), done: g(`SELECT COUNT(*) c FROM calendar_events WHERE status='done'`) }; }
 

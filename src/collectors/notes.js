@@ -39,6 +39,7 @@ function ingestFile(file, event) {
   let st; try { st = fs.statSync(file); } catch { return; }
   const prev = mtimes.get(file);
   mtimes.set(file, st.mtimeMs);
+  if (st.mtimeMs < (cfg.privacy?.captureSince || 0)) return;
   if (event === 'poll' && prev === undefined) return;
   if (prev && st.mtimeMs <= prev) return;
   let content = '';
@@ -56,20 +57,6 @@ function ingestFile(file, event) {
     source: 'notes'
   });
   status.ok('notes', path.basename(file));
-}
-
-/** Programmatic quick note from main */
-function addQuickNote({ title, content, tags }) {
-  const now = Date.now();
-  bus?.push({
-    type: 'note',
-    ts_start: now,
-    app: '速记',
-    title: title || `速记 ${new Date(now).toLocaleString('zh-CN')}`,
-    content: content || '',
-    meta: { quick: true, tags: tags || [] },
-    source: 'notes-hotkey'
-  });
 }
 
 function poll() {
@@ -101,4 +88,4 @@ function stop() {
   watchers = [];
 }
 
-module.exports = { start, stop, addQuickNote, defaultNoteFolders };
+module.exports = { start, stop, defaultNoteFolders };

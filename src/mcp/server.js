@@ -6,6 +6,9 @@
 const http = require('http');
 const crypto = require('crypto');
 const store = require('../main/store');
+const collection = require('../privacy/collectionSession');
+const { redactText } = require('../privacy/redact');
+const { tokenMatches, requestUrl } = require('../api/localRequest');
 
 let server = null;
 let getConfig = () => ({});
@@ -58,8 +61,13 @@ function dayRange(day) {
 }
 
 async function callTool(name, args = {}) {
+  if (!getConfig().api?.enabled || !collection.begin(getConfig).active()) {
+    return { isError: true, ...text('采集已暂停或未授权') };
+  }
   const pro = require('../pro');
-  pro.audit('mcp', 'call', name, args);
+  pro.audit('mcp', 'call', TOOLS.find(t => t.name === name)?.name || 'unknown');
+  const allowed = (content, title) => !!pro.applyPolicy({ type: 'note', app_name: 'MCP', content, window_title: title })?.content;
+  const blocked = () => ({ isError: true, ...text('内容未通过隐私规则') });
   switch (name) {
     case 'search': {
       const q = String(args.query || args.q || '').trim();
@@ -85,7 +93,8 @@ async function callTool(name, args = {}) {
     case 'list_wiki_pages':
       return text(store.listWiki(args.kind).map(p => ({ kind: p.kind, slug: p.slug, title: p.title, updated_at: p.updated_at })));
     case 'get_memories':
-      return text(store.listMemories(args.kind).map(m => ({ kind: m.kind, text: m.text, confidence: m.confidence, updated_at: m.updated_at })));
+      require('../core/schema').migrate();
+      return text(store.listMemories(args.kind, { excludePrivate: true }).map(m => ({ kind: m.kind, text: m.text, confidence: m.confidence, updated_at: m.updated_at })));
     case 'get_rollups':
       return text(store.getRollups(args.level || 'day').slice(0, 30));
     case 'get_analytics': {
@@ -96,11 +105,14 @@ async function callTool(name, args = {}) {
     case 'add_note': {
       const content = String(args.content || '').trim();
       if (!content) return { isError: true, ...text('content 不能为空') };
+      const title = String(args.title || content.slice(0, 40));
+      const tags = Array.isArray(args.tags) ? args.tags.filter(t => typeof t === 'string') : [];
+      if (!allowed(content, title) || (args.title && !allowed(title, title)) ||
+          tags.some(tag => tag && !allowed(tag, title))) return blocked();
       const now = Date.now();
-      const row = { type: 'note', started_at: now, ended_at: now, app_name: 'MCP', window_title: args.title || content.slice(0, 40), content, meta: { source: 'mcp', tags: args.tags || [] } };
+      const row = { type: 'note', started_at: now, ended_at: now, app_name: 'MCP', window_title: redactText(title), content, meta: { source: 'mcp', tags: tags.map(tag => redactText(tag)) } };
       const id = store.insertActivity(row);
-      if (id) store.indexActivityFts({ id, ...row });
-      store.persist();
+      if (id) store.persist();
       return text({ ok: !!id, id });
     }
     case 'get_profile': { require('../core/schema').migrate(); return text(require('../memory').getProfile({ budget: args.budget || 1200, scope: 'mcp' })); }
@@ -110,7 +122,14 @@ async function callTool(name, args = {}) {
       const [from, to] = args.day ? dayRange(args.day) : [Date.now() - 7 * 86400000, Date.now()];
       return text(require('../calendar/blocks').getEpisodes({ from, to, q: args.query, limit: Math.min(100, args.limit || 30) }));
     }
-    case 'remember': { require('../core/schema').migrate(); const r = require('../memory').remember(String(args.text || ''), { type: args.type, scope: args.scope }); return text({ ...r, note: r.op === 'SKIP' ? '未写入：' + r.reason : '已提交，等待用户在「待处理」中审核' }); }
+    case 'remember': {
+      const content = String(args.text || '').trim();
+      if (!allowed(content)) return blocked();
+      const types = TOOLS.find(t => t.name === name).inputSchema.properties.type.enum;
+      require('../core/schema').migrate();
+      const r = require('../memory').remember(redactText(content), { type: types.includes(args.type) ? args.type : undefined, scope: args.scope });
+      return text({ ...r, note: r.op === 'SKIP' ? '未写入：' + r.reason : '已提交，等待用户在「待处理」中审核' });
+    }
     case 'get_calendar': {
       require('../core/schema').migrate();
       const cal = require('../calendar');
@@ -119,16 +138,22 @@ async function callTool(name, args = {}) {
       return text({ plan: r.plan.map(e => ({ id: e.id, kind: e.kind_label, title: e.title, start: e.start_at && new Date(e.start_at).toISOString(), end: e.end_at && new Date(e.end_at).toISOString(), status: e.status })), actual: r.actual.slice(0, 80).map(b => ({ title: b.title, minutes: b.minutes, start: new Date(b.start).toISOString() })) });
     }
     case 'add_calendar_item': {
+      const title = String(args.title || '').trim();
+      const time = String(args.time || '');
+      if (!allowed(title, title) || (time && !allowed(time, title))) return blocked();
+      const kinds = TOOLS.find(t => t.name === name).inputSchema.properties.kind.enum;
       require('../core/schema').migrate();
-      const t = args.time ? require('../calendar/zhtime').parse(String(args.time), Date.now())[0] : null;
-      const id = require('../calendar').create({ kind: args.kind || 'todo', title: String(args.title || '').slice(0, 80), start_at: t?.start ?? null, end_at: t?.end ?? null, status: 'proposed', notes: '来自 MCP' }, { by: 'mcp' });
+      const t = time ? require('../calendar/zhtime').parse(time, Date.now())[0] : null;
+      const id = require('../calendar').create({ kind: kinds.includes(args.kind) ? args.kind : 'todo', title: redactText(title).slice(0, 80), start_at: t?.start ?? null, end_at: t?.end ?? null, status: 'proposed', notes: '来自 MCP' }, { by: 'mcp' });
       return text({ id, status: 'proposed', start: t ? new Date(t.start).toISOString() : null, note: '已加入「待处理」，用户确认后生效' });
     }
     case 'complete_calendar_item': { require('../core/schema').migrate(); return text({ ok: require('../calendar').complete(String(args.id)) }); }
     case 'forget_subject': {
+      const subject = String(args.subject || '').trim();
+      if (!allowed(subject)) return blocked();
       require('../core/schema').migrate();
       const id = require('crypto').randomUUID();
-      store.run(`INSERT INTO merge_suggestions (id,a,b,score,reason,status,created_at) VALUES (?,?,?,?,?,?,?)`, [id, 'forget', String(args.subject || ''), 1, '遗忘请求（来自 MCP）', 'forget_request', Date.now()]);
+      store.run(`INSERT INTO merge_suggestions (id,a,b,score,reason,status,created_at) VALUES (?,?,?,?,?,?,?)`, [id, 'forget', redactText(subject), 1, '遗忘请求（来自 MCP）', 'forget_request', Date.now()]);
       return text({ requested: true, note: '遗忘需要用户在应用内确认' });
     }
     default:
@@ -157,7 +182,7 @@ async function handleRpc(msg) {
 }
 
 function send(res, code, obj, extra = {}) {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', ...extra });
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extra });
   res.end(obj == null ? '' : JSON.stringify(obj));
 }
 
@@ -166,34 +191,34 @@ function start(opts = {}) {
   hooks = opts.hooks || hooks;
   stop();
   const cfg = getConfig();
-  if (!cfg.api?.enabled) return;
+  if (!cfg.api?.enabled || !cfg.api.token) return;
   const port = (cfg.api?.port || 17321) + 1;
   server = http.createServer(async (req, res) => {
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization, Mcp-Session-Id' });
-      return res.end();
-    }
-    const token = getConfig().api?.token;
-    const h = req.headers['authorization'] || '';
-    if (token && h !== `Bearer ${token}` && h !== token) return send(res, 401, { error: 'unauthorized' });
-    const url = new URL(req.url, `http://127.0.0.1:${port}`);
+    const url = requestUrl(req, port);
+    if (!url) return send(res, 403, { error: 'local clients only' });
+    if (!tokenMatches(req.headers.authorization, getConfig().api?.token)) return send(res, 401, { error: 'unauthorized' });
+    const session = collection.begin(getConfig);
+    const active = () => getConfig().api?.enabled && session.active();
+    const inactive = () => send(res, 403, { error: 'collection inactive' });
+    if (!active()) return inactive();
     try {
       let body = null;
       if (req.method === 'POST') {
         const chunks = [];
         for await (const c of req) chunks.push(c);
+        if (!active()) return inactive();
         const raw = Buffer.concat(chunks).toString('utf8');
         try { body = raw ? JSON.parse(raw) : {}; } catch { return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
       }
       if (url.pathname === '/mcp' && req.method === 'POST') {
-        const session = req.headers['mcp-session-id'] || crypto.randomUUID();
+        const sessionId = req.headers['mcp-session-id'] || crypto.randomUUID();
         if (Array.isArray(body)) {
           const out = (await Promise.all(body.map(handleRpc))).filter(Boolean);
-          return send(res, 200, out, { 'Mcp-Session-Id': session });
+          return send(res, 200, out, { 'Mcp-Session-Id': sessionId });
         }
         const out = await handleRpc(body);
-        if (!out) return send(res, 202, null, { 'Mcp-Session-Id': session });
-        return send(res, 200, out, { 'Mcp-Session-Id': session });
+        if (!out) return send(res, 202, null, { 'Mcp-Session-Id': sessionId });
+        return send(res, 200, out, { 'Mcp-Session-Id': sessionId });
       }
       if (url.pathname === '/mcp/tools' && req.method === 'GET') return send(res, 200, { tools: TOOLS });
       if (url.pathname === '/mcp/call' && req.method === 'POST') {

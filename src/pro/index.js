@@ -4,7 +4,6 @@
  * LLM usage/budget + job queue, productivity analytics, diagnostics.
  */
 const crypto = require('crypto');
-const fs = require('fs');
 const store = require('../main/store');
 const backupStore = require('./backup');
 const { shouldDropCapture, redactText } = require('../privacy/redact');
@@ -329,7 +328,7 @@ function diagnostics({ appVersion, collectorStatus, logPath } = {}) {
   const tableCounts = {};
   for (const t of backupStore.TABLES) { try { tableCounts[t] = store.get(`SELECT COUNT(*) c FROM ${t}`)?.c || 0; } catch (_) {} }
   let logTail = '';
-  try { if (logPath && fs.existsSync(logPath)) logTail = fs.readFileSync(logPath, 'utf8').split('\n').slice(-200).join('\n'); } catch (_) {}
+  try { if (logPath) logTail = require('../main/logger').readLogTail(logPath); } catch (_) {}
   return {
     generated_at: new Date().toISOString(), appVersion, platform: process.platform, arch: process.arch,
     versions: process.versions, memory: process.memoryUsage(), config: cfg, tableCounts,

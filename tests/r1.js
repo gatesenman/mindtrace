@@ -24,6 +24,21 @@ const fake = (lines) => () => spawn(process.execPath, ['-e', `const rl=require('
     const s = gate.getStats(); assert.strictEqual(s.external, 1); assert.strictEqual(s.byPurpose.favicon.allowed, 1);
   });
   await t('关闭网站图标 → favicon 被拦', async () => { assert.strictEqual(gate.check('https://a.com', { privacy: { fetchFavicons: false } }, 'favicon').ok, false); });
+  await t('仅本地区分回环地址与普通域名，并禁止自动重定向', async () => {
+    const cfg = { privacy: { localOnly: true } };
+    assert.equal(gate.check('https://127.example.invalid', cfg).ok, false);
+    await gate.gatedFetch('http://127.0.0.2:17321', { redirect: 'follow' }, {
+      cfg, fetchImpl: async (_url, options) => assert.equal(options.redirect, 'error'),
+    });
+  });
+  await t('远程截图识别须单独开启，远程模型须用 HTTPS', async () => {
+    const url = 'https://vision.example.invalid';
+    assert.equal(gate.check(url, {}, 'llm:vision').ok, false);
+    const cfg = { privacy: { allowCloudVision: true } };
+    assert.equal(gate.check(url, cfg, 'llm:vision').ok, true);
+    assert.equal(gate.check('http://remote.example.invalid', cfg, 'llm:chat').ok, false);
+    assert.equal(gate.check('http://localhost:11434', {}, 'llm:vision').ok, true);
+  });
   await t('AI 客户端走闸门：仅本地下 chatCompletion 直接报错', async () => {
     gate._reset();
     const { chatCompletion } = require('../src/ai/client');

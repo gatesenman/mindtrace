@@ -11,6 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { checkForUpdate, COPYRIGHT } = require('./githubReleaseUpdate.js');
+const gate = require('../net/gate');
 
 async function downloadToTemp(url, filename) {
   const dest = path.join(os.tmpdir(), filename || path.basename(new URL(url).pathname) || 'update.bin');
@@ -32,14 +33,24 @@ function registerGatesenmanUpdates(opts) {
     dialog,
     shell,
     ipcMain,
+    getConfig = () => ({}),
     owner = 'gatesenman',
     repo,
     productName,
   } = opts;
   if (!app || !repo) throw new Error('registerGatesenmanUpdates requires app and repo');
   const title = productName || repo;
+  const releasePage = `https://github.com/${owner}/${repo}/releases/latest`;
+
+  async function allowUpdate() {
+    const result = gate.check(releasePage, getConfig(), 'update');
+    if (!result.ok && dialog) await dialog.showMessageBox({ type: 'info', message: result.reason });
+    return result.ok;
+  }
 
   async function doCheck() {
+    const result = gate.check(releasePage, getConfig(), 'update');
+    if (!result.ok) return { ok: false, message: result.reason };
     return checkForUpdate({ owner, repo, currentVersion: app.getVersion() });
   }
 
@@ -83,6 +94,8 @@ function registerGatesenmanUpdates(opts) {
       });
       choice = r.response;
     }
+    const cancelChoice = buttons.length - 1;
+    if (choice === cancelChoice || !(await allowUpdate())) return info;
     if (info.downloadUrl && choice === 0) {
       try {
         const file = await downloadToTemp(info.downloadUrl, info.assetName || undefined);
@@ -139,8 +152,8 @@ function registerGatesenmanUpdates(opts) {
       { type: 'separator' },
       {
         label: '打开 GitHub Release',
-        click: () => {
-          if (shell?.openExternal) void shell.openExternal(`https://github.com/${owner}/${repo}/releases/latest`);
+        click: async () => {
+          if (await allowUpdate()) await shell?.openExternal(releasePage);
         },
       },
     ];

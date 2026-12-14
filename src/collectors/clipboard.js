@@ -1,9 +1,11 @@
 const store = require('../main/store');
 const { redactText, looksLikePassword } = require('../privacy/redact');
 const status = require('../main/collectorStatus');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
 let lastText = '';
+let lastCaptureSince = 0;
 let getConfig = () => ({});
 let clipboard = null;
 let windowTracker = null;
@@ -30,18 +32,26 @@ function isBlacklisted(text, cfg) {
 
 async function poll() {
   const cfg = getConfig();
-  if (!cfg.authorized || cfg.privacy?.paused || !cfg.collectors?.clipboard) {
+  const session = collection.begin(getConfig, 'clipboard');
+  if (!session.active()) {
     if (!cfg.collectors?.clipboard) status.disabled('clipboard');
     return;
   }
   if (!clipboard) return;
   try {
     const text = clipboard.readText();
+    const captureSince = cfg.privacy?.captureSince || 0;
+    if (captureSince !== lastCaptureSince) {
+      lastCaptureSince = captureSince;
+      lastText = text;
+      return;
+    }
     if (!text || text === lastText) return;
     if (text.length < 2) return;
     const maxLen = cfg.privacy?.clipboardMaxLen || 5000;
     lastText = text;
     const src = await sourceAtCopy();
+    if (!session.active()) return;
     if (src && src.self) { status.ok('clipboard', '已忽略知迹自身'); return; }
     if (noise.classify({ type: 'clipboard', content: text }).drop) return;
     let content;
@@ -67,6 +77,7 @@ async function poll() {
     });
     status.ok('clipboard', '运行中');
   } catch (e) {
+    if (!session.active()) return;
     console.error('clipboard', e.message);
     status.err('clipboard', e);
   }

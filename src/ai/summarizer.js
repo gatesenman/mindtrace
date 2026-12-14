@@ -32,7 +32,8 @@ function docSection(acts) {
   } catch (_) { return ''; }
 }
 
-async function buildDailyJournal(cfg, dateStr) {
+async function buildDailyJournal(cfg, dateStr, { signal } = {}) {
+  signal?.throwIfAborted();
   const day = dayjs(dateStr || undefined);
   const from = day.startOf('day').valueOf();
   const to = day.endOf('day').valueOf();
@@ -47,7 +48,8 @@ async function buildDailyJournal(cfg, dateStr) {
   const { content } = await chatCompletion(cfg, [
     { role: 'system', content: prompts.systemKnowledge },
     { role: 'user', content: prompts.dailyJournal(day.format('YYYY-MM-DD'), stats, formatActivities(acts)) }
-  ]);
+  ], { signal });
+  signal?.throwIfAborted();
   const parsed = parseJsonLoose(content) || { title: day.format('YYYY-MM-DD'), summary: content, highlights: [] };
   store.upsertJournal({
     period: 'daily',
@@ -86,14 +88,16 @@ async function buildDailyJournal(cfg, dateStr) {
   return parsed;
 }
 
-async function extractCardsFromRecent(cfg, hours = 6) {
+async function extractCardsFromRecent(cfg, hours = 6, { signal } = {}) {
+  signal?.throwIfAborted();
   const from = Date.now() - hours * 3600 * 1000;
   const acts = store.all(`SELECT * FROM activities WHERE started_at>=? ORDER BY started_at DESC LIMIT 150`, [from]);
   if (!acts.length) return [];
   const { content } = await chatCompletion(cfg, [
     { role: 'system', content: prompts.systemKnowledge },
     { role: 'user', content: prompts.knowledgeCards(formatActivities(acts)) }
-  ]);
+  ], { signal });
+  signal?.throwIfAborted();
   const parsed = parseJsonLoose(content) || [];
   const list = Array.isArray(parsed) ? parsed : (parsed.cards || []);
   const ids = [];
@@ -110,7 +114,8 @@ async function extractCardsFromRecent(cfg, hours = 6) {
   return ids;
 }
 
-async function askHistory(cfg, question) {
+async function askHistory(cfg, question, { signal } = {}) {
+  signal?.throwIfAborted();
   const q = question.trim();
   const acts = store.searchActivities({ q, limit: 40 });
   const cards = store.all(
@@ -158,7 +163,8 @@ async function askHistory(cfg, question) {
   const { content } = await chatCompletion(cfg, [
     { role: 'system', content: prompts.systemKnowledge },
     { role: 'user', content: prompts.chatWithHistory(q, context) }
-  ], { max_tokens: 2500 });
+  ], { max_tokens: 2500, signal });
+  signal?.throwIfAborted();
 
   let answer = content;
   let used = [];
@@ -181,7 +187,8 @@ async function askHistory(cfg, question) {
   return { answer, citations: used };
 }
 
-async function clusterTopics(cfg) {
+async function clusterTopics(cfg, { signal } = {}) {
+  signal?.throwIfAborted();
   const cards = store.all(`SELECT id, title, kind, summary, tags FROM knowledge_cards ORDER BY updated_at DESC LIMIT 80`);
   const acts = require('../core/noise').filter(store.all(`SELECT app_name, process_name, window_title, type, content, started_at, ended_at, duration_ms FROM activities ORDER BY started_at DESC LIMIT 240`)).slice(0, 80);
   if (!cards.length && !acts.length) return [];
@@ -189,7 +196,8 @@ async function clusterTopics(cfg) {
   const { content } = await chatCompletion(cfg, [
     { role: 'system', content: prompts.systemKnowledge },
     { role: 'user', content: prompts.clusterTopics(payload) }
-  ], { max_tokens: 2000 });
+  ], { max_tokens: 2000, signal });
+  signal?.throwIfAborted();
   const parsed = parseJsonLoose(content) || [];
   const list = Array.isArray(parsed) ? parsed : [];
   const ids = [];
@@ -207,12 +215,13 @@ async function clusterTopics(cfg) {
   return ids;
 }
 
-async function maybeAutoSummarize(cfg) {
+async function maybeAutoSummarize(cfg, session) {
+  if (!session.active()) return;
   if (!cfg.ai?.autoSummarize || !cfg.ai?.apiKey && !String(cfg.ai?.baseUrl || '').includes('11434')) return;
   try {
-    await extractCardsFromRecent(cfg, 2);
+    await extractCardsFromRecent(cfg, 2, { signal: session.signal });
   } catch (e) {
-    console.error('autoSummarize', e.message);
+    if (!session.signal.aborted) console.error('autoSummarize', e.message);
   }
 }
 

@@ -20,7 +20,8 @@ function formatActs(rows, limit = 60) {
   }).join('\n');
 }
 
-async function buildHourRollup(cfg, hourPeriodKey) {
+async function buildHourRollup(cfg, hourPeriodKey, { signal } = {}) {
+  signal?.throwIfAborted();
   // hourPeriodKey: YYYY-MM-DD-HH
   const [d, h] = [hourPeriodKey.slice(0, 10), parseInt(hourPeriodKey.slice(11), 10)];
   const start = dayjs(d).hour(h).minute(0).second(0).millisecond(0);
@@ -34,17 +35,19 @@ async function buildHourRollup(cfg, hourPeriodKey) {
       const { content } = await chatCompletion(cfg, [
         { role: 'system', content: prompts.systemKnowledge },
         { role: 'user', content: prompts.hourlyDigest(`${d} ${h}:00`, formatActs(acts)) }
-      ], { max_tokens: 800 });
+      ], { max_tokens: 800, signal });
       const parsed = parseJsonLoose(content);
       summary = parsed
         ? `## ${parsed.headline || hourPeriodKey}\n\n${(parsed.bullets || []).map(b => `- ${b}`).join('\n')}`
         : content;
     } catch (e) {
+      signal?.throwIfAborted();
       summary = `## ${hourPeriodKey}\n\n（规则摘要）共 ${acts.length} 条事件。\n` + formatActs(acts, 20);
     }
   } else {
     summary = `## ${hourPeriodKey}\n\n共 ${acts.length} 条事件。\n\n` + formatActs(acts, 25);
   }
+  signal?.throwIfAborted();
   const id = store.upsertRollup({
     level: 'hour', period_key: hourPeriodKey,
     title: `${d} ${String(h).padStart(2, '0')} 时`,
@@ -60,7 +63,8 @@ async function buildHourRollup(cfg, hourPeriodKey) {
   return id;
 }
 
-async function buildDayRollup(cfg, day) {
+async function buildDayRollup(cfg, day, { signal } = {}) {
+  signal?.throwIfAborted();
   const from = dayjs(day).startOf('day').valueOf();
   const to = dayjs(day).endOf('day').valueOf();
   const acts = require('../core/noise').filter(store.all(`SELECT * FROM activities WHERE started_at>=? AND started_at<=? ORDER BY started_at ASC LIMIT 1600`, [from, to])).slice(0, 400);
@@ -69,7 +73,8 @@ async function buildDayRollup(cfg, day) {
   if (cfg?.ai?.baseUrl && acts.length) {
     try {
       const summarizer = require('../ai/summarizer');
-      const j = await summarizer.buildDailyJournal(cfg, day);
+      const j = await summarizer.buildDailyJournal(cfg, day, { signal });
+      signal?.throwIfAborted();
       summary_md = `# ${day}\n\n> ${j.title || ''}\n\n${j.summary || ''}\n\n## 要点\n${(j.highlights || []).map(h => `- ${h}`).join('\n')}`;
       // memories
       for (const t of (j.todos || [])) {
@@ -94,6 +99,7 @@ async function buildDayRollup(cfg, day) {
         });
       }
     } catch (e) {
+      signal?.throwIfAborted();
       summary_md = `# ${day}\n\n共 ${acts.length} 条事件。小时卷 ${hours.length} 篇。\n`;
     }
   } else {
@@ -123,12 +129,12 @@ async function buildMonthRollup(cfg, month) {
   return true;
 }
 
-async function runIncrementalRollups(cfg) {
+async function runIncrementalRollups(cfg, { signal } = {}) {
   const now = Date.now();
   const hk = hourKey(now - 3600000); // previous hour
-  await buildHourRollup(cfg, hk);
+  await buildHourRollup(cfg, hk, { signal });
   if (dayjs().hour() >= 21 || process.env.MINDTRACE_FORCE_DAILY) {
-    await buildDayRollup(cfg, dayKey(now));
+    await buildDayRollup(cfg, dayKey(now), { signal });
   }
 }
 

@@ -145,7 +145,7 @@ async function initStore(opts = {}) {
   ensureObjects();
   initFts();
   dirty = true;
-  persist(true);
+  persist(true, { strict: !!opts.encryptionKey });
   return db;
 }
 
@@ -196,7 +196,7 @@ let forceTimer = null;
 const PERSIST_DEBOUNCE_MS = 4000;
 const PERSIST_MAX_WAIT_MS = 20000;
 
-function persist(force = false) {
+function persist(force = false, { strict = false } = {}) {
   if (!db || !dbPath) return;
   if (!dirty && !force) return;
   try {
@@ -206,6 +206,7 @@ function persist(force = false) {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     if (forceTimer) { clearTimeout(forceTimer); forceTimer = null; }
   } catch (e) {
+    if (strict) throw e;
     console.error('persist', e.message);
   }
 }
@@ -736,9 +737,10 @@ function listWiki(kind) {
   return all(`SELECT * FROM wiki_pages ORDER BY updated_at DESC LIMIT 300`);
 }
 
-function listMemories(kind) {
-  if (kind) return all(`SELECT * FROM memories WHERE kind=? AND status='active' ORDER BY updated_at DESC LIMIT 200`, [kind]);
-  return all(`SELECT * FROM memories WHERE status='active' ORDER BY updated_at DESC LIMIT 300`);
+function listMemories(kind, { excludePrivate = false } = {}) {
+  const privacy = excludePrivate ? "AND IFNULL(sensitivity,'normal')<>'private'" : '';
+  if (kind) return all(`SELECT * FROM memories WHERE kind=? AND status='active' ${privacy} ORDER BY updated_at DESC LIMIT 200`, [kind]);
+  return all(`SELECT * FROM memories WHERE status='active' ${privacy} ORDER BY updated_at DESC LIMIT 300`);
 }
 
 function insertActivityBatch(events) {

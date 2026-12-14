@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('crypto');
-const { app } = require('electron');
 const store = require('../main/store');
 const schema = require('../core/schema');
+const screenshotFiles = require('../privacy/screenshotFiles');
 const { openArchive, writeArchive, MAX_IMAGE } = require('./backupArchive');
 
 const TABLES = [
@@ -35,49 +35,21 @@ function imageSources(data) {
   return files;
 }
 
-function shotDirectory() {
-  return path.join(app.getPath('userData'), 'screenshots');
-}
-
-function isOwnedImage(file, dir) {
-  if (typeof file !== 'string' || !path.isAbsolute(file)) return false;
-  const name = path.relative(dir, file);
-  return /^shot-(?:\d+|restored-[a-f\d-]+)\.png$/i.test(name);
-}
-
-function existingImage(file, dir) {
-  if (!isOwnedImage(file, dir)) return null;
-  try {
-    const stat = fs.lstatSync(path.resolve(file));
-    return stat.isFile() ? stat : null;
-  } catch (err) {
-    if (err.code !== 'ENOENT') throw err;
-    return null;
-  }
-}
-
-function assertShotDirectory(dir) {
-  try {
-    if (!fs.lstatSync(dir).isDirectory()) throw new Error('截图目录不可用');
-  } catch (err) {
-    if (err.code !== 'ENOENT') throw err;
-  }
-}
-
 function backup(filePath, passphrase) {
   const data = dumpAll();
   const sources = imageSources(data);
-  const dir = shotDirectory();
-  assertShotDirectory(dir);
+  const dir = screenshotFiles.directory();
+  screenshotFiles.assertDirectory(dir);
   const images = [];
   for (const source of sources) {
-    const stat = existingImage(source, dir);
+    const stat = screenshotFiles.stat(source, dir);
     if (!stat) continue;
-    if (stat.size <= 0 || stat.size > MAX_IMAGE) throw new Error('有截图文件为空或超过 16 MB，无法备份');
-    images.push({ source, size: stat.size });
+    const size = screenshotFiles.plaintextSize(source, stat);
+    if (size <= 0 || size > MAX_IMAGE) throw new Error('有截图文件为空或超过 16 MB，无法备份');
+    images.push({ source, size });
   }
   const createdAt = Date.now();
-  const bytes = writeArchive(filePath, passphrase, { format: FORMAT, version: 3, created_at: createdAt, data, images });
+  const bytes = writeArchive(filePath, passphrase, { format: FORMAT, version: 3, created_at: createdAt, data, images }, screenshotFiles.read);
   return {
     ok: true, path: filePath, bytes, encrypted: true, counts: counts(data),
     images: images.length, missingImages: sources.size - images.length,
@@ -132,8 +104,8 @@ function pathKey(file) {
 }
 
 function applyRestore(archive, data, sources, legacyPaths, onRestored) {
-  const dir = shotDirectory();
-  assertShotDirectory(dir);
+  const dir = screenshotFiles.directory();
+  screenshotFiles.assertDirectory(dir);
   const previous = imageSources({
     screenshots: store.all('SELECT file_path FROM screenshots'),
     activities: store.all("SELECT type, file_path FROM activities WHERE type='screenshot'"),
@@ -144,17 +116,13 @@ function applyRestore(archive, data, sources, legacyPaths, onRestored) {
   try {
     for (const image of archive.manifest.images) {
       const bytes = archive.readImage(image.source);
-      if (!created.length) fs.mkdirSync(dir, { recursive: true });
       const file = path.join(dir, `shot-restored-${randomUUID()}.png`);
-      const fd = fs.openSync(file, 'wx', 0o600);
-      try {
-        created.push(file);
-        fs.writeFileSync(fd, bytes, { flush: true });
-      } finally { fs.closeSync(fd); }
+      screenshotFiles.write(file, bytes);
+      created.push(file);
       paths.set(image.source, file);
     }
     for (const source of legacyPaths) {
-      if (existingImage(source, dir)) paths.set(source, path.resolve(source));
+      if (screenshotFiles.stat(source, dir)) paths.set(source, path.resolve(source));
     }
     summary = summarize(archive.manifest, data, sources, paths.size);
     store.transaction(() => {
@@ -181,7 +149,7 @@ function applyRestore(archive, data, sources, legacyPaths, onRestored) {
   store.resetCaptureCaches();
   const kept = new Set([...paths.values()].map(pathKey));
   for (const file of previous) {
-    if (isOwnedImage(file, dir) && !kept.has(pathKey(file))) removeImage(path.resolve(file));
+    if (screenshotFiles.isOwned(file, dir) && !kept.has(pathKey(file))) removeImage(path.resolve(file));
   }
   return summary;
 }
@@ -193,10 +161,10 @@ function prepareRestore(filePath, passphrase) {
     const sources = imageSources(data);
     const images = archive.manifest.images;
     if (images.some((image) => !sources.has(image.source))) throw new Error('备份包含未关联的截图');
-    const dir = shotDirectory();
-    assertShotDirectory(dir);
+    const dir = screenshotFiles.directory();
+    screenshotFiles.assertDirectory(dir);
     const legacyPaths = archive.manifest.version === 2
-      ? [...sources].filter((file) => existingImage(file, dir)) : [];
+      ? [...sources].filter((file) => screenshotFiles.stat(file, dir)) : [];
     return {
       summary: summarize(archive.manifest, data, sources, images.length + legacyPaths.length),
       apply: (onRestored = () => {}) => applyRestore(archive, data, sources, legacyPaths, onRestored),

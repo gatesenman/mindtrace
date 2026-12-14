@@ -319,7 +319,8 @@
         <div class="card sig-card" id="sig-card"><div class="card-head"><h3>六层信号</h3><span class="tiny muted">同一对象多源自动归并</span></div><div class="sig-grid" id="sig-grid"></div><div class="sig-objects" id="sig-objects"></div></div>
         <div class="card">
           <div class="card-head"><h3>采集器</h3><div class="row-btns"><span class="tiny muted" id="collect-saved"></span><button class="btn sm" id="btn-refresh-status">刷新状态</button><button class="btn sm" id="btn-capture2">立即截一张</button></div></div>
-          <p class="hint">默认全部关闭；开关立即生效并自动保存。</p>
+          <div class="row-btns hidden" id="collect-authorization"><p class="hint">尚未授权，不会采集。请选择至少一个采集项，再点击「授权采集」。</p><button class="btn primary sm" id="btn-authorize-collect" disabled>授权采集</button></div>
+          <p class="hint">开关自动保存，授权后生效。</p>
           <div class="table-wrap"><table class="data collectors"><thead><tr><th>采集项</th><th>状态</th><th>今日</th><th style="width:64px">开关</th></tr></thead><tbody id="collector-table"></tbody></table></div>
           <div class="grid two" style="margin-top:12px"><div class="field" id="slot-interval"></div><div class="field" id="slot-idle"></div></div>
           <div id="collector-status-list" class="hidden"></div>
@@ -337,7 +338,7 @@
             <label class="switch"><input type="checkbox" id="c-downloads" /><span>下载文件夹索引</span></label>
             <label class="switch"><input type="checkbox" id="c-files" /><span>最近打开的文件</span></label>
             <label class="switch"><input type="checkbox" id="c-uia" /><span>前台窗口可读文本（UIA，建议慎开）</span></label>
-            <label class="switch"><input type="checkbox" id="c-screenshots" /><span>定时截屏（识图需配置视觉模型）</span></label>
+            <label class="switch"><input type="checkbox" id="c-screenshots" /><span>定时截取允许的前台窗口</span></label>
             <div class="field"><label>截屏间隔（秒）</label><input type="number" id="shot-interval" class="input" min="30" max="3600" /></div>
             <div class="field"><label>空闲判定（秒）</label><input type="number" id="idle-threshold" class="input" min="60" max="3600" /></div>
             <button class="btn" id="btn-capture">立即截一张</button>
@@ -351,7 +352,7 @@
             <label class="switch"><input type="checkbox" id="start-boot" /><span>开机自启</span></label>
             <label class="switch"><input type="checkbox" id="demo-mode" /><span>体验示例数据</span></label>
             <button class="btn primary" id="btn-save-collect">保存采集设置</button>
-            <button class="btn ghost" id="btn-open-log" style="margin-top:8px">打开崩溃日志</button>
+            <button class="btn ghost" id="btn-open-log" style="margin-top:8px">查看崩溃日志</button>
           </div>
         </div>
         <div class="grid two">
@@ -390,7 +391,8 @@
             <div class="us-daybar" id="us-daybar" role="img" aria-label="近 14 日费用"></div>
             <div class="table-wrap" style="margin-top:8px"><table class="data"><thead><tr><th>用途</th><th>调用</th><th>Tokens</th><th>费用</th></tr></thead><tbody id="us-purpose"></tbody></table></div>
             <div class="grid two" style="margin-top:10px"><div class="field"><label>月度预算（USD，0 为不限）</label><input type="number" id="us-budget" class="input" min="0" step="0.5" /></div>
-            <label class="switch" style="align-self:end"><input type="checkbox" id="pr-localonly" /><span>仅本地模式（所有出网请求统一拦截，只允许本机模型）</span></label></div>
+            <label class="switch" style="align-self:end"><input type="checkbox" id="pr-localonly" /><span>仅本地模式（只允许本机模型）</span></label></div>
+            <label class="switch"><input type="checkbox" id="pr-cloud-vision" /><span>允许将截图发送给远程视觉模型</span></label>
             <div class="net-ledger" id="net-ledger"></div>
             <button class="btn" id="btn-usage-save">保存</button>
             <div class="table-wrap" style="margin-top:10px"><table class="data"><thead><tr><th>模型</th><th>调用</th><th>Tokens</th><th>费用</th><th>平均耗时</th><th>失败</th></tr></thead><tbody id="us-models"></tbody></table></div>
@@ -502,10 +504,10 @@
             <label><input type="checkbox" id="ob-c-ide" checked /><div><div class="name">IDE 会话</div><div class="desc">VS Code / Cursor 工作区与当日 Git 提交</div></div></label>
             <label><input type="checkbox" id="ob-c-downloads" checked /><div><div class="name">下载文件夹</div><div class="desc">Downloads 新增文件</div></div></label>
             <label><input type="checkbox" id="ob-c-clipboard" /><div><div class="name">剪贴板</div><div class="desc">文本与链接（自动脱敏）</div></div></label>
-            <label><input type="checkbox" id="ob-c-screenshots" /><div><div class="name">定时截屏 + 识图</div><div class="desc">用于微信等；识图需多模态模型</div></div></label>
+            <label><input type="checkbox" id="ob-c-screenshots" /><div><div class="name">定时截取允许的前台窗口</div><div class="desc">支持 Windows 本地 OCR</div></div></label>
           </div>
           </details>
-          <p class="legal">数据默认仅本机。敏感内容自动丢弃；可黑名单、可暂停、可开「仅本地」。未授权不采集。</p>
+          <p class="legal">未授权不采集。知识库、截图和配置加密保存在本机。可按来源关闭采集，或随时暂停。</p>
           <div class="row gap">
             <button class="btn ghost" id="ob-back2">上一步</button>
             <button class="btn link" id="ob-skip2">我先都关掉，稍后再开</button>

@@ -23,7 +23,8 @@ function contentAllowed(row, text, cfg = {}) {
 }
 const contentConsent = (cfg) => !!(cfg.collectors && (cfg.collectors.documents || cfg.collectors.uia));
 
-async function enrichWindow(id, row, { cfg = {}, cmdline = '', resolveOpts = {}, st = store() } = {}) {
+async function enrichWindow(id, row, { cfg = {}, cmdline = '', resolveOpts = {}, st = store(), session } = {}) {
+  if (session && !session.active()) return null;
   diag.inc('windows');
   const parsed = parseTitle({ process: row.process_name, app: row.app_name, title: row.window_title });
   if (!parsed) return null;
@@ -37,6 +38,7 @@ async function enrichWindow(id, row, { cfg = {}, cmdline = '', resolveOpts = {},
     const r = await resolver.resolvePath(parsed, { cmdline, ...resolveOpts });
     if (r) { filePath = r.path; meta.doc.via = r.via; diag.inc('pathResolved'); diag.via(r.via); }
   } catch (e) { diag.err('path', e); }
+  if (session && !session.active()) return null;
   if (filePath && !parsed.folder && contentConsent(cfg)) {
     const probe = { ...row, file_path: filePath };
     try {
@@ -47,12 +49,14 @@ async function enrichWindow(id, row, { cfg = {}, cmdline = '', resolveOpts = {},
       }
     } catch (e) { diag.err('snippet', e); }
   }
+  if (session && !session.active()) return null;
   st.run(`UPDATE activities SET meta=?, file_path=COALESCE(file_path, ?), content=COALESCE(content, ?) WHERE id=?`, [JSON.stringify(meta), filePath, content, id]);
   return { parsed, filePath, content };
 }
 
 /** 浏览器：用历史库里同标题的访问记录给窗口事件补 URL（History 每 60s 拉一次，所以延后执行） */
-function joinBrowser(id, { st = store(), windowMs = 15 * 60000, cfg = {}, fetchPage = true, fetchImpl } = {}) {
+function joinBrowser(id, { st = store(), windowMs = 15 * 60000, cfg = {}, fetchPage = true, fetchImpl, session } = {}) {
+  if (session && !session.active()) return null;
   const w = st.get(`SELECT id, started_at, ended_at, duration_ms, window_title, url, meta, process_name, content FROM activities WHERE id=?`, [id]);
   if (!w) return null;
   let url = w.url || null;
@@ -72,7 +76,7 @@ function joinBrowser(id, { st = store(), windowMs = 15 * 60000, cfg = {}, fetchP
   if (fetchPage && url && contentConsent(cfg)) {
     try {
       const pb = require('./pageBody');
-      Promise.resolve(pb.attachPageBody(id, url, { cfg, st, fetchImpl })).catch(e => diag.err('pageBody', e));
+      Promise.resolve(pb.attachPageBody(id, url, { cfg, st, fetchImpl, session })).catch(e => diag.err('pageBody', e));
     } catch (e) { diag.err('pageBody', e); }
   }
   return url;

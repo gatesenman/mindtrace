@@ -303,7 +303,7 @@
     const c = state?.config || {};
     const [journals, mc] = await Promise.all([mt.getJournals(), mt.proMemoryCounts()]);
     const items = [
-      ['授权采集', !!c.authorized, null],
+      ['授权采集', !!c.authorized, () => showView('collect')],
       ['开启至少一个采集项', Object.values(c.collectors || {}).some(Boolean), () => showView('collect')],
       ['配置 AI 模型', !!state?.configRawKeySet, () => { showView('ai'); settingsTab('model'); }],
       ['接入 Cursor / Claude（MCP）', !!c.api?.enabled, () => { showView('ai'); settingsTab('integration'); }],

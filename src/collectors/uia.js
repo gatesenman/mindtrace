@@ -3,6 +3,7 @@
  */
 const status = require('../main/collectorStatus');
 const { isSelfApp } = require('../main/appNames');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
 let getConfig = () => ({});
@@ -70,7 +71,8 @@ async function captureWinUia(budgetMs = 350) {
 
 async function tick(windowTracker) {
   const cfg = getConfig();
-  if (!cfg.authorized || cfg.privacy?.paused || !cfg.collectors?.uia) {
+  const session = collection.begin(getConfig, 'uia');
+  if (!session.active()) {
     if (!cfg.collectors?.uia) status.disabled('uia');
     return;
   }
@@ -88,6 +90,7 @@ async function tick(windowTracker) {
   let title = cur?.title || '';
   if (process.platform === 'win32' || host?.spawnImpl) {
     const data = await captureWinUia(cfg.privacy?.uiaBudgetMs || 350);
+    if (!session.active()) return;
     title = data.title || title; lastMs = data.ms; lastTrunc = !!data.truncated;
     text = (data.texts || []).join('\n').slice(0, 8000);
     const dg = require('../content/diag');
@@ -139,6 +142,8 @@ function stop() {
   if (timer) clearInterval(timer);
   timer = null;
   if (host) host.stop();
+  lastHash = '';
+  lastTs = 0;
 }
 
 module.exports = { start, stop, captureWinUia, UIA_SCRIPT, _inject: uiaHost, info: () => host ? host.info() : { alive: false } };

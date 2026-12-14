@@ -3,6 +3,7 @@
  * Runs in Main process but off hot UI path (timers only). Ready to move to utilityProcess.
  */
 const { EventBus } = require('./bus');
+const collection = require('../privacy/collectionSession');
 const store = require('../main/store');
 const windowTracker = require('../collectors/windowTracker');
 const browserHistory = require('../collectors/browserHistory');
@@ -29,6 +30,8 @@ function createBus() {
     intervalMs: 2500,
     maxBatch: 40,
     flush: (batch) => {
+      const cfg = getConfig();
+      if (!cfg.authorized || cfg.privacy?.paused) return;
       try { store.insertActivityBatch(batch); }
       catch (e) { appendLog('ERROR', 'bus.flush', e); }
     }
@@ -43,10 +46,11 @@ function start(opts = {}) {
   const clipboard = opts.clipboard;
   const desktopCapturer = opts.desktopCapturer;
   const BrowserWindow = opts.BrowserWindow;
-  stop();
+  stop({ discard: true });
+  const cfg = getConfig();
+  if (!cfg.authorized || cfg.privacy?.paused) return;
   bus = createBus();
   bus.start();
-  const cfg = getConfig();
   const cols = cfg.collectors || {};
   const safe = (name, fn) => {
     try { fn(); } catch (e) { collectorStatus.err(name, e); appendLog('ERROR', 'worker:' + name, e); }
@@ -79,14 +83,25 @@ function start(opts = {}) {
   else collectorStatus.disabled('context');
 
   rollupTimer = setInterval(() => {
-    wiki.runIncrementalRollups(getConfig()).catch(e => appendLog('ERROR', 'rollup', e));
+    const session = collection.begin(getConfig);
+    if (!session.active()) return;
+    wiki.runIncrementalRollups(getConfig(), { signal: session.signal }).catch(e => {
+      if (!session.signal.aborted) appendLog('ERROR', 'rollup', e);
+    });
   }, 30 * 60 * 1000);
 
   started = true;
   return { bus };
 }
 
-function stop() {
+function invalidateCaptures() {
+  collection.invalidate();
+  bus?.discard();
+}
+
+function stop({ discard = false } = {}) {
+  if (discard) invalidateCaptures();
+  else collection.invalidate();
   try { windowTracker.stop(); } catch (_) {}
   try { browserHistory.stop(); } catch (_) {}
   try { clipboardCollector.stop(); } catch (_) {}
@@ -110,4 +125,4 @@ function getBus() { return bus; }
 function isStarted() { return started; }
 
 function getContext() { try { return contextCollector.snapshot(); } catch (_) { return null; } }
-module.exports = { start, stop, getBudget, getBus, isStarted, notes, getContext };
+module.exports = { start, stop, invalidateCaptures, getBudget, getBus, isStarted, notes, getContext };

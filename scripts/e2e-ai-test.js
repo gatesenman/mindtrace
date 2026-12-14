@@ -6,11 +6,12 @@
  * This file is loaded AS the electron main entry when invoked via electron.
  */
 const { app } = require('electron');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 
-const USER_DATA = '/tmp/mindtrace-e2e-ud';
+const USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'mindtrace-e2e-'));
 const MOCK = 'http://127.0.0.1:3921/v1';
 
 function req(method, urlPath, body, token) {
@@ -46,7 +47,6 @@ app.whenReady().then(async () => {
   };
 
   try {
-    fs.rmSync(USER_DATA, { recursive: true, force: true });
     app.setPath('userData', USER_DATA);
 
     const { loadConfig, saveConfig } = require('../src/main/config');
@@ -251,6 +251,7 @@ app.whenReady().then(async () => {
     pass('job-retry', !j1.ok && j2.ok && pro.listJobs().find(j => j.id === j1.id).attempts === 2);
     // MCP JSON-RPC
     const mcp = require('../src/mcp/server');
+    mcp.start({ getConfig: () => config });
     const init = await mcp.handleRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
     pass('mcp-initialize', init.result && init.result.serverInfo.name === 'mindtrace');
     const tl = await mcp.handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
@@ -269,10 +270,13 @@ app.whenReady().then(async () => {
     const dg = pro.diagnostics({ appVersion: 'x' });
     pass('diagnostics-redacted', !JSON.stringify(dg).includes(config.api?.token || '@@none@@') && !JSON.stringify(dg).includes('sk-'));
 
-    apiServer.stop();
-    store.closeStore();
   } catch (e) {
     pass('exception', false, e.stack || e.message);
+  } finally {
+    require('../src/api/server').stop();
+    require('../src/mcp/server').stop();
+    require('../src/main/store').closeStore();
+    fs.rmSync(USER_DATA, { recursive: true, force: true });
   }
 
   const failed = results.filter(r => !r.ok);

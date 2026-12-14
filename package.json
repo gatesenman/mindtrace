@@ -20,6 +20,7 @@
     "test:zhtime": "node tests/zhtime.test.js",
     "test:ai": "node tests/ai-client.js",
     "test:backup": "electron tests/backup-restore.js --no-sandbox",
+    "test:local-storage": "electron tests/local-storage.js --no-sandbox",
     "test:noise": "node tests/noise.js && node tests/timeline-feed.js && electron tests/noise-integration.js --no-sandbox",
     "test:r24": "node tests/r1.js && node tests/r2.js && node tests/r3.js && node tests/r4.js && node tests/r5.js && node tests/r6.js && node tests/r7.js && node tests/r8.js && node tests/r9.js && node tests/r10.js && node tests/r11.js && electron tests/r2-integration.js --no-sandbox && electron tests/r3-integration.js --no-sandbox && electron tests/r10-integration.js --no-sandbox"
   },
@@ -37,7 +38,7 @@
       "native/**/*",
       "package.json",
       "node_modules/**/*",
-      "!node_modules/better-sqlite3/{src,deps,build}/**",
+      "!node_modules/better-sqlite3-multiple-ciphers/{src,deps,build}/**",
       "!native/linux-x64/**"
     ],
     "extraResources": [],
@@ -106,7 +107,7 @@
     "buildDependenciesFromSource": false
   },
   "dependencies": {
-    "better-sqlite3": "^11.10.0",
+    "better-sqlite3-multiple-ciphers": "12.11.1",
     "dayjs": "^1.11.13",
     "mammoth": "^1.9.0",
     "pdf-parse": "^1.1.1",
@@ -119,7 +120,7 @@
     "electron-builder": "^25.0.0"
   },
   "allowScripts": {
-    "better-sqlite3@11.10.0": true,
+    "better-sqlite3-multiple-ciphers@12.11.1": true,
     "electron@33.4.11": true
   }
 }

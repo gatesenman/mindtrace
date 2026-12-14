@@ -61,7 +61,7 @@ function parseManifest(packed) {
   }
 }
 
-function writeArchive(target, passphrase, manifest) {
+function writeArchive(target, passphrase, manifest, loadImage = (source) => fs.readFileSync(path.resolve(source))) {
   const salt = crypto.randomBytes(16);
   const key = deriveKey(passphrase, salt);
   const json = Buffer.from(JSON.stringify(manifest));
@@ -82,14 +82,8 @@ function writeArchive(target, passphrase, manifest) {
       fs.writeFileSync(fd, header);
       fs.writeFileSync(fd, metadata);
       for (const [i, image] of manifest.images.entries()) {
-        const imageFd = fs.openSync(path.resolve(image.source), 'r');
-        let data;
-        try {
-          if (fs.fstatSync(imageFd).size !== image.size) throw new Error('截图在备份期间发生变化，请重试');
-          data = readAt(imageFd, image.size, 0);
-        } finally {
-          fs.closeSync(imageFd);
-        }
+        const data = loadImage(image.source);
+        if (data.length !== image.size) throw new Error('截图在备份期间发生变化，请重试');
         assertScreenshot(data);
         const record = seal(key, data, i + 1);
         fs.writeFileSync(fd, record);

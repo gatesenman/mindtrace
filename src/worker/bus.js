@@ -19,6 +19,11 @@ class EventBus {
     this.timer = null;
     this.flushNow();
   }
+  discard() {
+    this.budget.onFlush(this.buf.length);
+    this.buf.length = 0;
+    this.seen.clear();
+  }
   _hash(ev) {
     return ev.content_hash || `${ev.type}|${ev.app || ''}|${ev.title || ''}|${ev.url || ''}|${ev.path || ''}|${(ev.content || '').slice(0, 80)}`;
   }

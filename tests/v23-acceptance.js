@@ -3,19 +3,20 @@
  * 运行：./node_modules/.bin/electron tests/v23-acceptance.js --no-sandbox
  * 可选：先启动 mock：node scripts/mock-openai-server.js 3921（KB-14 使用）
  */
+process.env.TZ = 'Asia/Shanghai';
 const { app } = require('electron');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
-const UD = '/tmp/mt-v23-acc';
+const UD = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-v23-acc-'));
 const D = (s) => new Date(s + '+08:00').getTime();
 const ANCHOR = D('2026-10-12T22:30:00');
 const results = [];
 const pass = (name, ok, detail = '') => { results.push({ name, ok: !!ok }); console.log(ok ? 'PASS' : 'FAIL', name, typeof detail === 'string' ? detail : JSON.stringify(detail)); };
-const get = (url) => new Promise((res) => http.get(url, r => { let d = ''; r.on('data', c => d += c); r.on('end', () => res({ status: r.statusCode, body: d })); }).on('error', e => res({ status: 0, body: e.message })));
+const get = (url, headers) => new Promise((res) => http.get(url, { headers }, r => { let d = ''; r.on('data', c => d += c); r.on('end', () => res({ status: r.statusCode, body: d, headers: r.headers })); }).on('error', e => res({ status: 0, body: e.message })));
 
 app.whenReady().then(async () => {
-  fs.rmSync(UD, { recursive: true, force: true }); fs.mkdirSync(UD, { recursive: true });
   app.setPath('userData', UD);
   const store = require('../src/main/store');
   await store.initStore({ dbPath: path.join(UD, 'mt.db') });
@@ -242,11 +243,74 @@ app.whenReady().then(async () => {
     pass('CAL-T17 月视图 3000 条 <300ms', ms17 < 300 && month.plan.length >= 2900, `${ms17}ms plan=${month.plan.length} actual=${month.actual.length}`);
 
     const apiPort = 17399;
-    require('../src/api/server').start({ getConfig: () => ({ api: { enabled: true, port: apiPort, token: 'apitok' }, calendar: { feedToken: 'feed-ok' } }) });
+    const api = require('../src/api/server');
+    const mcp = require('../src/mcp/server');
+    const feed = require('../src/calendar/feed');
+    let localCfg = { authorized: true, privacy: { paused: false }, api: { enabled: true, port: apiPort, token: 'apitok' }, calendar: { feedBearerToken: 'feed-ok' } };
+    api.start({ getConfig: () => localCfg });
+    mcp.start({ getConfig: () => localCfg });
     await new Promise(r => setTimeout(r, 300));
-    const bad = await get(`http://127.0.0.1:${apiPort}/calendar/feed.ics?token=nope`);
-    const good = await get(`http://127.0.0.1:${apiPort}/calendar/feed.ics?token=feed-ok`);
+    const feedUrl = `http://127.0.0.1:${apiPort}/calendar/feed.ics`;
+    const sensitiveEvent = calendar.create({ title: '公开标题', notes: '验证码：884512', start_at: ANCHOR });
+    const privateSource = act({ ts: ANCHOR, title: '保密来源', text: '私密记录', meta: { privacy: 'private' } });
+    const privateEvent = calendar.create({ title: '一般安排', start_at: ANCHOR }, { by: 'user', ctx: { eventIds: [privateSource] } });
+    const proposedEvent = calendar.create({ title: '待确认安排', start_at: ANCHOR, status: 'proposed' });
+    const bad = await get(feedUrl, { Authorization: 'Bearer nope' });
+    const good = await get(feedUrl, { Authorization: 'Bearer feed-ok' });
     pass('CAL-T18 feed.ics 错误 token → 401；正确 → VCALENDAR', bad.status === 401 && good.status === 200 && good.body.startsWith('BEGIN:VCALENDAR') && good.body.includes('BEGIN:VEVENT'), `${bad.status}/${good.status}`);
+    const query = await get(feedUrl + '?token=feed-ok');
+    pass('Calendar feed rejects URL credentials and prevents caching', query.status === 401 && good.headers['cache-control'] === 'no-store');
+    localCfg = feed.configureLink(localCfg, true);
+    const link = feed.settings(localCfg).link;
+    const linked = await get(link);
+    const apiTokenInUrl = await get(feedUrl + '?token=apitok');
+    const headerTokenInUrl = await get(feedUrl + '?token=feed-ok');
+    const tokenOnApi = await get(`http://127.0.0.1:${apiPort}/health` + new URL(link).search, { Authorization: 'Bearer ' + localCfg.calendar.feedLinkToken });
+    const postFeed = await new Promise(resolve => http.request(link, { method: 'POST' }, r => { r.resume(); resolve(r.statusCode); }).end());
+    pass('Opt-in URL credentials only authorize read-only calendar access',
+      linked.status === 200 && linked.body === good.body && apiTokenInUrl.status === 401 &&
+      headerTokenInUrl.status === 401 && tokenOnApi.status === 401 && postFeed === 401);
+    pass('Subscribed calendar omits private, sensitive, and proposed entries',
+      linked.status === 200 && [sensitiveEvent, privateEvent, proposedEvent].every(id => !linked.body.includes(id + '@mindtrace.local')) &&
+      [sensitiveEvent, privateEvent].every(id => calendar.exportIcs().includes(id + '@mindtrace.local')));
+    localCfg.privacy.paused = true;
+    const pausedLink = await get(link);
+    localCfg.privacy.paused = false;
+    localCfg.authorized = false;
+    const revokedLink = await get(link);
+    localCfg.authorized = true;
+    pass('Calendar link respects pause and revocation', pausedLink.status === 403 && revokedLink.status === 403);
+    localCfg = feed.configureLink(localCfg, true, true);
+    const nextLink = feed.settings(localCfg).link;
+    const old = await get(link);
+    const fresh = await get(nextLink);
+    localCfg = feed.configureLink(localCfg, false);
+    const disabled = await get(nextLink);
+    const unchangedHeader = await get(feedUrl, { Authorization: 'Bearer feed-ok' });
+    pass('Calendar link rotation and disabling revoke old URLs without changing header access',
+      old.status === 401 && fresh.status === 200 && disabled.status === 401 && unchangedHeader.status === 200 && !feed.settings(localCfg).link);
+    const endpoints = [`http://127.0.0.1:${apiPort}/health`, `http://127.0.0.1:${apiPort + 1}/mcp/tools`];
+    const auth = { Authorization: 'Bearer apitok' };
+    for (const [i, endpoint] of endpoints.entries()) {
+      const client = await get(endpoint, auth);
+      const missing = await get(endpoint);
+      const wrong = await get(endpoint, { Authorization: 'Bearer invalid' });
+      const origin = await get(endpoint, { ...auth, Origin: 'https://example.test' });
+      const host = await get(endpoint, { ...auth, Host: `example.test:${apiPort + i}` });
+      localCfg.privacy.paused = true;
+      const paused = await get(endpoint, auth);
+      localCfg.privacy.paused = false;
+      localCfg.authorized = false;
+      const revoked = await get(endpoint, auth);
+      localCfg.authorized = true;
+      localCfg.api.token = '';
+      const unconfigured = await get(endpoint);
+      localCfg.api.token = 'apitok';
+      pass(`Local ${i === 0 ? 'API' : 'MCP'} requires active collection, loopback Host and token, without CORS`,
+        client.status === 200 && client.headers['cache-control'] === 'no-store' && !client.headers['access-control-allow-origin'] &&
+        missing.status === 401 && wrong.status === 401 && unconfigured.status === 401 &&
+        origin.status === 403 && host.status === 403 && paused.status === 403 && revoked.status === 403);
+    }
 
     act({ ts: ANCHOR - 50000, app: '微信', title: '私聊', text: '明天上午10点去医院复查，验证码是 884512。', meta: { sensitive: true } });
     await run();
@@ -254,6 +318,16 @@ app.whenReady().then(async () => {
 
     const rid = calendar.create({ kind: 'meeting', title: '提醒测试会', start_at: ANCHOR + 5 * 60000, end_at: ANCHOR + 35 * 60000, reminders: [10] });
     const notes = []; calendar.setNotifier((n) => notes.push(n));
+    const session = () => require('../src/privacy/collectionSession').begin(() => localCfg);
+    localCfg.privacy.paused = true;
+    const pausedReminders = calendar.tick(ANCHOR, session());
+    localCfg.privacy.paused = false;
+    localCfg.authorized = false;
+    const revokedReminders = calendar.tick(ANCHOR, session());
+    localCfg.authorized = true;
+    pass('Automatic reminders do not notify or mark events while paused or revoked',
+      !pausedReminders.length && !revokedReminders.length && !notes.length &&
+      !store.get('SELECT reminded_at FROM calendar_events WHERE id=?', [rid]).reminded_at);
     const f1 = calendar.tick(ANCHOR);
     calendar.snooze(rid, 10, ANCHOR);
     const f2 = calendar.tick(ANCHOR + 5 * 60000);
@@ -263,8 +337,6 @@ app.whenReady().then(async () => {
     /* ───── 集成 ───── */
     const cnt = inbox.counts();
     pass('INBOX 统一待处理（记忆/日程/合并/冲突）', cnt.memory > 0 && cnt.total >= cnt.memory, JSON.stringify(cnt));
-    const prof = memory.getProfile({});
-    pass('MCP get_profile 含开放承诺', prof.commitments.length > 0 && Object.keys(prof.profile).length > 0);
     const pro = require('../src/pro');
     const bk = path.join(UD, 'v23.mtbak'); pro.backup(bk, 'pw-123');
     const nb = { e: store.get(`SELECT COUNT(*) c FROM entities`).c, c: store.get(`SELECT COUNT(*) c FROM calendar_events`).c };
@@ -275,10 +347,16 @@ app.whenReady().then(async () => {
     const leftover = store.get(`SELECT COUNT(*) c FROM entities WHERE norm_name='张三' OR pinyin='zhangsan'`).c + store.get(`SELECT COUNT(*) c FROM chunks WHERE text LIKE '%张三%' OR text LIKE '%Zhang San%'`).c;
     act({ ts: ANCHOR, app: '微信', title: '张三', text: '和张三讨论了新的需求，张三说下周给反馈。' }); await run();
     pass('FORGET 跨三域遗忘 + 墓碑阻止复活', leftover === 0 && !store.get(`SELECT 1 FROM entities WHERE norm_name='张三'`), JSON.stringify(f));
-    const mcp = require('../src/mcp/server');
     const tools = (mcp.TOOLS || []).map(t => t.name);
     const J = (r) => JSON.parse(r.content[0].text);
+    const openTitle = '开放承诺测试：提交验收记录';
+    const doneTitle = '已完成承诺测试：整理验收记录';
+    calendar.create({ kind: 'commitment', title: openTitle, start_at: Date.now() + 86400000 });
+    calendar.create({ kind: 'commitment', title: doneTitle, start_at: Date.now() + 86400000, status: 'done' });
     const rp = J(await mcp.callTool('get_profile', {}));
+    pass('MCP get_profile 含开放承诺',
+      Object.keys(rp.profile).length > 0 && rp.commitments.some(x => x.startsWith(openTitle)) &&
+      !rp.commitments.some(x => x.startsWith(doneTitle)));
     const rr = J(await mcp.callTool('recall', { query: 'TypeScript', budget: 800 }));
     const rm = J(await mcp.callTool('remember', { text: '我喜欢用机械键盘写代码' }));
     const ra = J(await mcp.callTool('add_calendar_item', { title: '和王五对合同', time: '后天上午10点', kind: 'meeting' }));
@@ -287,8 +365,37 @@ app.whenReady().then(async () => {
     const re = J(await mcp.callTool('get_episodes', { day: '2026-10-05' }));
     pass('MCP 工具调用（profile/recall/remember/日历/情景）', rp.profile && rr.tokens <= 800 && rm.status === 'pending' && ra.status === 'proposed' && Array.isArray(rg.plan) && re.length >= 1, `recall=${rr.memories.length} episodes=${re.length}`);
     pass('MCP 新工具注册', ['get_profile', 'recall', 'get_episodes', 'remember', 'get_calendar', 'add_calendar_item', 'forget_subject'].every(n => tools.includes(n)), tools.join(','));
+    const writes = [['add_note', 'content'], ['remember', 'text'], ['add_calendar_item', 'title']];
+    const blocked = async (input) => (await Promise.all(writes.map(([name, field]) => mcp.callTool(name, { [field]: input })))).every(r => r.isError);
+    localCfg.privacy.paused = true;
+    const pausedWrites = await blocked('不应写入的暂停内容');
+    localCfg.privacy.paused = false;
+    localCfg.authorized = false;
+    const revokedWrites = await blocked('不应写入的撤权内容');
+    localCfg.authorized = true;
+    const secret = 'sk-abcdefghijklmnopqrstuvwxyz';
+    const sensitiveWrites = await blocked(secret);
+    CUR = { privacy: { rules: [{ match: 'MCP', mode: 'title' }] } };
+    const restrictedWrites = await blocked('不应写入的规则限制内容');
+    CUR = {};
+    pass('MCP writes fail while paused, revoked, sensitive, or excluded by capture policy',
+      pausedWrites && revokedWrites && sensitiveWrites && restrictedWrites &&
+      !store.get('SELECT 1 FROM audit_log WHERE detail LIKE ?', ['%' + secret + '%']));
+    const { id: noteId } = J(await mcp.callTool('add_note', { title: '隐私笔记', content: '手机号是 13800138000' }));
+    const storedNote = store.get('SELECT content FROM activities WHERE id=?', [noteId]);
+    pass('MCP notes redact both stored and indexed content', storedNote?.content.includes('[敏感-手机]') && !store.searchFts('13800138000').some(row => row.id === noteId));
+    store.run("UPDATE memories SET sensitivity='private', status='active' WHERE id=?", [rm.id]);
+    const ownMemories = store.listMemories();
+    const mcpMemories = J(await mcp.callTool('get_memories'));
+    const privateMemory = ownMemories.find(m => m.id === rm.id);
+    pass('MCP excludes active private memories from its legacy listing',
+      privateMemory && !mcpMemories.some(m => m.text === privateMemory.text));
   } catch (e) { console.error(e); pass('未捕获异常', false, e.stack); }
   const ok = results.filter(r => r.ok).length;
   console.log(`\nv2.3 acceptance: ${ok}/${results.length} passed (engine=${store.ftsStatus().mode})`);
+  require('../src/api/server').stop();
+  require('../src/mcp/server').stop();
+  store.closeStore();
+  fs.rmSync(UD, { recursive: true, force: true });
   app.exit(ok === results.length ? 0 : 1);
 });

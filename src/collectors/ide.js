@@ -5,6 +5,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 const status = require('../main/collectorStatus');
+const collection = require('../privacy/collectionSession');
 
 let timer = null;
 let getConfig = () => ({});
@@ -79,7 +80,8 @@ async function gitTodaySummary(cwd, since = 'midnight') {
 
 async function tick() {
   const cfg = getConfig();
-  if (!cfg.authorized || cfg.privacy?.paused || !cfg.collectors?.ide) {
+  const session = collection.begin(getConfig, 'ide');
+  if (!session.active()) {
     if (!cfg.collectors?.ide) status.disabled('ide');
     return;
   }
@@ -87,7 +89,10 @@ async function tick() {
   const paths = [...new Set(recent.map(r => uriToPath(r.uri)).filter(p => p && fs.existsSync(p)))].slice(0, 8);
   const commits = [];
   for (const p of paths) {
-    const g = await gitTodaySummary(p);
+    let g = await gitTodaySummary(p);
+    if (!session.active()) return;
+    const cutoff = cfg.privacy?.captureSince || 0;
+    if (cutoff && g) g = g.filter((commit) => Date.parse(commit.date) >= cutoff);
     if (g && g.length) commits.push({ workspace: p, commits: g });
   }
   const key = JSON.stringify({ recent: recent.slice(0, 5), commits: commits.map(c => c.commits[0]) });
@@ -116,15 +121,18 @@ async function tick() {
   status.ok('ide', `工作区 ${paths.length}`);
 }
 
+let initialTimer = null;
 function start(opts = {}) {
   getConfig = opts.getConfig || getConfig;
   bus = opts.bus;
   stop();
   timer = setInterval(tick, opts.intervalMs || 10 * 60 * 1000);
-  setTimeout(tick, 5000);
+  initialTimer = setTimeout(tick, 5000);
 }
 
 function stop() {
+  clearTimeout(initialTimer);
+  initialTimer = null;
   if (timer) clearInterval(timer);
   timer = null;
 }

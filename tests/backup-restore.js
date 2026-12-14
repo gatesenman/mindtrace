@@ -9,6 +9,8 @@ const store = require('../src/main/store');
 const schema = require('../src/core/schema');
 const pro = require('../src/pro');
 const { writeArchive } = require('../src/pro/backupArchive');
+const screenshotFiles = require('../src/privacy/screenshotFiles');
+const storage = require('../src/privacy/localStorage');
 
 const PASSWORD = 'test backup passphrase';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFxoAAAAASUVORK5CYII=', 'base64');
@@ -16,7 +18,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 async function openStore(dir, forceSqlJs) {
   fs.mkdirSync(dir, { recursive: true });
   app.setPath('userData', dir);
-  const db = await store.initStore({ forceSqlJs });
+  storage.initialize();
+  const db = await store.initStore({ forceSqlJs, encryptionKey: storage.keyFor('sqlite') });
   pro.init();
   schema.reset();
   schema.migrate();
@@ -150,7 +153,8 @@ async function testRestore(root, forceSqlJs) {
   assert.equal(pro.restore(archive, PASSWORD).images, 1);
   const restored = store.get("SELECT file_path FROM screenshots WHERE taken_at=1").file_path;
   assert.equal(path.dirname(restored), targetShots);
-  assert.deepEqual(fs.readFileSync(restored), PNG);
+  assert.deepEqual(screenshotFiles.read(restored), PNG);
+  assert.equal(fs.readFileSync(restored).includes(PNG), false);
   assert.equal(store.get('SELECT file_path FROM activities').file_path, restored);
   assert.equal(store.get("SELECT COUNT(*) c FROM screenshots WHERE file_path=''").c, 2);
   assert.equal(fs.existsSync(oldImage), false);

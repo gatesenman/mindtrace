@@ -140,6 +140,7 @@
     $('us-calls').textContent = u.month.calls || 0;
     $('us-budget').value = u.cap || 0;
     $('pr-localonly').checked = rr.localOnly;
+    $('pr-cloud-vision').checked = rr.allowCloudVision;
     const pct = u.cap ? Math.min(100, Math.round(u.month.cost / u.cap * 100)) : 0;
     $('us-bar').style.width = pct + '%';
     $('us-bar').className = pct >= 90 ? 'err' : pct >= 70 ? 'warn' : '';
@@ -161,7 +162,11 @@
   }
   $('btn-jobs-refresh').onclick = async () => renderJobs(await mt.proJobs());
   $('btn-usage-save').onclick = async () => {
-    const r = await mt.proSetRules({ monthlyBudgetUsd: Number($('us-budget').value) || 0, localOnly: $('pr-localonly').checked });
+    const r = await mt.proSetRules({
+      monthlyBudgetUsd: Number($('us-budget').value) || 0,
+      localOnly: $('pr-localonly').checked,
+      allowCloudVision: $('pr-cloud-vision').checked,
+    });
     toast(r.ok ? '已保存' : r.error); loadSettingsPro();
   };
   let mcpInfo = null, mcpTab = 'cursor';
