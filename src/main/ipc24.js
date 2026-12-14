@@ -33,7 +33,7 @@ function register(ctx) {
   const recallWin = require('./recallWindow');
   ipcMain.handle('r24-recall', (_e, { q } = {}) => require('../recall').recall(ctx.store, q || '', { limit: 8 }));
   ipcMain.handle('r24-recall-hide', () => { recallWin.hide(); return true; });
-  ipcMain.handle('r24-recall-toggle', () => { recallWin.toggle(getConfig()); return true; });
+  ipcMain.handle('r24-recall-toggle', () => { recallWin.toggle(); return true; });
   ipcMain.handle('r24-recall-open', async (_e, { url, path: p, inApp } = {}) => {
     const fs = require('fs');
     if (!inApp && url && /^https?:\/\//i.test(url)) { await shell.openExternal(url); recallWin.hide(); return { ok: true }; }
@@ -53,7 +53,7 @@ function register(ctx) {
   // ── R3：首日见效（回填 + 7 天回顾） ──
   const bf = require('../core/backfill');
   ipcMain.handle('r24-backfill', async (e, { days = 7 } = {}) => {
-    const r = await bf.run({ getConfig, days, onProgress: (p) => { try { e.sender.send('r24-backfill-progress', p); } catch (_) {} } });
+    const r = await bf.run({ getConfig: ctx.getCollectionConfig, days, onProgress: (p) => { try { e.sender.send('r24-backfill-progress', p); } catch (_) {} } });
     if (r.ok) { const c = getConfig(); c.backfillDoneAt = Date.now(); ctx.saveConfig && ctx.saveConfig(); pro && pro.audit('backfill', 'run', `${days}d`, { total: r.total }); }
     return r;
   });

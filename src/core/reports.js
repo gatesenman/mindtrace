@@ -99,13 +99,13 @@ function summarizeDay(storeApi, dateStr) {
   };
 }
 
-function summarizeWeek(storeApi, dateStr) {
+function summarizeWeek(storeApi, dateStr, meetings = []) {
   const { start, end, from, to, key } = weekBounds(dateStr);
   const acts = storeApi.all(
     `SELECT started_at,duration_ms,app_name,url,file_path,type,meta FROM activities WHERE started_at>=? AND started_at<=? LIMIT 5000`,
     [from, to]
   );
-  if (!acts.length) {
+  if (!acts.length && !meetings.length) {
     return {
       status: 'NO_DATA', period: 'weekly', period_key: key,
       title: `${key} 周报`, markdown: `# 周报（${key} 起）\n\n> NO_DATA：本周没有采集到活动。\n`,
@@ -137,6 +137,11 @@ function summarizeWeek(storeApi, dateStr) {
     '## 时间花在哪',
     ...topApps.map(([k, v]) => `- **${k}** · ${fmt(v)}`),
     '',
+    ...(meetings.length ? [
+      '## 已确认的会议',
+      ...meetings.map(m => `- ${dayjs(m.start_at).format('MM/DD HH:mm')} · ${m.title.replace(/[\r\n]/g, ' ')}`),
+      ''
+    ] : []),
     '## Standup 草稿',
     '- 本周完成：',
     ...topApps.slice(0, 3).map(([k]) => `  - ${k} 相关工作`),
@@ -148,7 +153,8 @@ function summarizeWeek(storeApi, dateStr) {
     status: 'OK', period: 'weekly', period_key: key,
     title: `周报 ${start.format('MM/DD')}–${end.format('MM/DD')}`,
     markdown: md,
-    stats: { activities: acts.length, activeMs, days: byDay.size, topApps }
+    stats: { activities: acts.length, activeMs, days: byDay.size, topApps,
+      meetingVersions: Object.fromEntries(meetings.map(m => [m.id, m.schedule_version])) }
   };
 }
 
@@ -165,6 +171,35 @@ function persist(report) {
 }
 
 function draftDaily(dateStr) { return persist(summarizeDay(store, dateStr)); }
-function draftWeekly(dateStr) { return persist(summarizeWeek(store, dateStr)); }
+function draftWeekly(dateStr) {
+  const { from, to } = weekBounds(dateStr);
+  const meetings = require('../calendar').planRange(from, to + 1, { includeProposed: false })
+    .filter(e => e.kind === 'meeting' && !e.change_of)
+    .sort((a, b) => a.start_at - b.start_at).slice(0, 50);
+  return persist(summarizeWeek(store, dateStr, meetings));
+}
 
-module.exports = { summarizeDay, summarizeWeek, draftDaily, draftWeekly, dayBounds, weekBounds };
+function meetingDrafts(id) {
+  const reports = store.all(`SELECT id,stats,content FROM journals WHERE period='weekly' AND instr(stats,?) > 0`, [id]);
+  return reports.flatMap(report => {
+    try {
+      const stats = JSON.parse(report.stats);
+      return stats?.generatedBy === 'rules-r6' && Object.hasOwn(stats.meetingVersions || {}, id) ? [{ ...report, stats }] : [];
+    } catch (_) { return []; }
+  });
+}
+
+function flagMeetingReview(id) {
+  const reports = meetingDrafts(id);
+  for (const report of reports) {
+    if (report.stats.reviewRequired) continue;
+    const content = '> 待复核：周报引用的会议已变更。请核对日历或重新生成周报。\n\n' + (report.content || '');
+    store.run('UPDATE journals SET stats=?, content=? WHERE id=?', [JSON.stringify({ ...report.stats, reviewRequired: true }), content, report.id]);
+  }
+}
+
+function discardMeetingDrafts(id) {
+  for (const report of meetingDrafts(id)) store.run('DELETE FROM journals WHERE id=?', [report.id]);
+}
+
+module.exports = { summarizeDay, summarizeWeek, draftDaily, draftWeekly, dayBounds, weekBounds, flagMeetingReview, discardMeetingDrafts };

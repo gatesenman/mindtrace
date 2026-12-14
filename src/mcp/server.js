@@ -8,7 +8,8 @@ const crypto = require('crypto');
 const store = require('../main/store');
 const collection = require('../privacy/collectionSession');
 const { redactText } = require('../privacy/redact');
-const { tokenMatches, requestUrl } = require('../api/localRequest');
+const { requestUrl } = require('../api/localRequest');
+const clients = require('./clients');
 
 let server = null;
 let getConfig = () => ({});
@@ -41,8 +42,10 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { day: { type: 'string' }, query: { type: 'string' }, limit: { type: 'number' } } } },
   { name: 'remember', description: '请知迹记住一件关于用户的事。写入后进入「待处理」由用户审核。',
     inputSchema: { type: 'object', properties: { text: { type: 'string' }, type: { type: 'string', enum: ['preference', 'habit', 'skill', 'relationship', 'fact_self', 'decision'] }, scope: { type: 'string', enum: ['normal', 'private'] } }, required: ['text'] } },
-  { name: 'get_calendar', description: '获取日程：计划轨（会议/待办/截止）与实际轨（活动块）。',
-    inputSchema: { type: 'object', properties: { from: { type: 'string', description: 'YYYY-MM-DD' }, days: { type: 'number' }, include_proposed: { type: 'boolean' } } } },
+  { name: 'get_calendar', description: '读取日程、当前时间版本和出处。项目客户端只读取已分享的计划轨。',
+    inputSchema: { type: 'object', properties: { from: { type: 'string', description: 'YYYY-MM-DD' }, days: { type: 'number' }, include_proposed: { type: 'boolean' }, include_history: { type: 'boolean' } } } },
+  { name: 'propose_calendar_change', description: '根据 get_calendar 返回的日程引用提出改期，由用户在待处理确认。仅支持单次、非全天会议。',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, reference: { type: 'string' }, start: { type: 'string', description: '带时区的 ISO 8601 时间' } }, required: ['id', 'reference', 'start'] } },
   { name: 'add_calendar_item', description: '新增日程建议（进入待处理，需用户确认）。time 支持中文时间表达，如"明天下午3点"。',
     inputSchema: { type: 'object', properties: { title: { type: 'string' }, time: { type: 'string' }, kind: { type: 'string', enum: ['meeting', 'todo', 'deadline', 'reminder'] } }, required: ['title'] } },
   { name: 'complete_calendar_item', description: '把日程/待办标记为完成。',
@@ -50,6 +53,14 @@ const TOOLS = [
   { name: 'forget_subject', description: '请求遗忘某个人/项目/关键词（需在应用内确认后执行，MCP 只能发起请求）。',
     inputSchema: { type: 'object', properties: { subject: { type: 'string' } }, required: ['subject'] } }
 ];
+
+const fullAccess = { fullAccess: true };
+function availableTools(client) {
+  if (client.fullAccess) return TOOLS;
+  return TOOLS.filter(t => t.name === 'get_calendar' || (client.propose && t.name === 'propose_calendar_change'));
+}
+const referenceFor = e => `${e.id}@${e.schedule_version}`;
+const isoDate = ts => ts == null ? null : new Date(ts).toISOString();
 
 function text(obj) {
   return { content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) }] };
@@ -60,10 +71,11 @@ function dayRange(day) {
   return [a, a + 86400000];
 }
 
-async function callTool(name, args = {}) {
+async function callTool(name, args = {}, client = fullAccess) {
   if (!getConfig().api?.enabled || !collection.begin(getConfig).active()) {
     return { isError: true, ...text('采集已暂停或未授权') };
   }
+  if (!availableTools(client).some(tool => tool.name === name)) return { isError: true, ...text('客户端未获此工具的授权') };
   const pro = require('../pro');
   pro.audit('mcp', 'call', TOOLS.find(t => t.name === name)?.name || 'unknown');
   const allowed = (content, title) => !!pro.applyPolicy({ type: 'note', app_name: 'MCP', content, window_title: title })?.content;
@@ -134,8 +146,48 @@ async function callTool(name, args = {}) {
       require('../core/schema').migrate();
       const cal = require('../calendar');
       const from = args.from ? new Date(args.from + 'T00:00:00+08:00').getTime() : Date.now() - 3600000;
-      const r = cal.listRange(from, from + Math.min(62, args.days || 7) * 86400000, { includeProposed: !!args.include_proposed });
-      return text({ plan: r.plan.map(e => ({ id: e.id, kind: e.kind_label, title: e.title, start: e.start_at && new Date(e.start_at).toISOString(), end: e.end_at && new Date(e.end_at).toISOString(), status: e.status })), actual: r.actual.slice(0, 80).map(b => ({ title: b.title, minutes: b.minutes, start: new Date(b.start).toISOString() })) });
+      if (!Number.isFinite(from)) return { isError: true, ...text('from 须为 YYYY-MM-DD') };
+      const to = from + Math.max(1, Math.min(62, Number(args.days) || 7)) * 86400000;
+      const includeProposed = client.fullAccess && !!args.include_proposed;
+      const range = client.fullAccess
+        ? cal.listRange(from, to, { includeProposed })
+        : { plan: cal.planRange(from, to, { includeProposed: false, project: client.project }), actual: [] };
+      const plan = cal.subscriptionEvents(range.plan, getConfig()).map(e => {
+        const source = cal.scheduleSource(e);
+        const out = { id: e.id, kind: e.kind_label, title: e.title, start: isoDate(e.start_at), end: isoDate(e.end_at),
+          status: e.status, version: e.schedule_version, reference: referenceFor(e), origin: source.origin,
+          confirmed_by_user: source.confirmedByUser,
+          evidence: source.evidence.slice(0, 5).map(s => client.fullAccess
+            ? { id: s.id, observed_at: isoDate(s.ts), app: s.app_name, activity: s.started_at && s.event_id ? 'mt://event/' + s.event_id : null }
+            : { id: s.id, observed_at: isoDate(s.ts) }) };
+        if (args.include_history) out.history = cal.scheduleHistory(e.id).filter(v => v.previous_start_at != null).map(v => ({
+          version: v.schedule_version, status: 'superseded', start: isoDate(v.previous_start_at), end: isoDate(v.previous_end_at)
+        }));
+        return out;
+      });
+      return text({ plan, actual: range.actual.slice(0, 80).map(b => ({ title: b.title, minutes: b.minutes, start: isoDate(b.start) })) });
+    }
+    case 'propose_calendar_change': {
+      require('../core/schema').migrate();
+      const cal = require('../calendar');
+      const event = typeof args.id === 'string' && cal.row(args.id);
+      const start = typeof args.start === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/.test(args.start) ? Date.parse(args.start) : NaN;
+      if (!event || event.kind !== 'meeting' || event.status !== 'confirmed' || event.change_of || event.rrule ||
+          event.all_day || !Number.isFinite(event.start_at) || !Number.isFinite(start) || start === event.start_at ||
+          (!client.fullAccess && event.project_id !== client.project) || args.reference !== referenceFor(event) ||
+          !cal.subscriptionEvents([event], getConfig()).length) {
+        return { isError: true, ...text('改期需要可访问的当前会议版本和带时区的新时间') };
+      }
+      if (!allowed(event.title, event.title)) return blocked();
+      const end = event.end_at == null ? null : start + (event.end_at - event.start_at);
+      if (end != null && !Number.isFinite(new Date(end).getTime())) return { isError: true, ...text('会议结束时间无效') };
+      const existing = store.get(`SELECT id,status FROM calendar_events WHERE created_by='mcp' AND status IN ('proposed','dismissed')
+        AND change_of=? AND schedule_version=? AND start_at=? AND project_id IS ?`, [event.id, event.schedule_version, start, event.project_id]);
+      if (existing?.status === 'dismissed') return { isError: true, ...text('该版本的同一改期建议已被忽略') };
+      const proposal = existing ? { id: existing.id, status: 'proposed' } : cal.proposeChange(event, {
+        start_at: start, end_at: end, project_id: event.project_id, notes: 'MCP 改期建议，待用户确认'
+      }, { by: 'mcp' });
+      return text(proposal);
     }
     case 'add_calendar_item': {
       const title = String(args.title || '').trim();
@@ -161,21 +213,21 @@ async function callTool(name, args = {}) {
   }
 }
 
-async function handleRpc(msg) {
+async function handleRpc(msg, client = fullAccess) {
   const { id, method, params } = msg || {};
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
   const err = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
   if (!msg || msg.jsonrpc !== '2.0' || !method) return err(-32600, 'Invalid Request');
   if (method === 'initialize') {
-    return ok({ protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'mindtrace', version: hooks.version || '2.2.0' }, instructions: '知迹 MindTrace：个人桌面活动知识库。先用 search / get_timeline 检索，再用 get_wiki_page 读汇总。' });
+    return ok({ protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'mindtrace', version: hooks.version || '2.2.0' }, instructions: client.fullAccess ? '知迹 MindTrace：个人桌面活动知识库。先用 search / get_timeline 检索，再用 get_wiki_page 读汇总。' : '知迹 MindTrace：使用 get_calendar 读取已分享的项目日程。' });
   }
   if (method === 'notifications/initialized') return null;
   if (method === 'ping') return ok({});
-  if (method === 'tools/list') return ok({ tools: TOOLS });
+  if (method === 'tools/list') return ok({ tools: availableTools(client) });
   if (method === 'tools/call') {
     const name = params?.name;
-    if (!TOOLS.find(t => t.name === name)) return err(-32602, 'Unknown tool: ' + name);
-    try { return ok(await callTool(name, params.arguments || {})); }
+    if (!availableTools(client).some(t => t.name === name)) return err(-32602, 'Tool unavailable');
+    try { return ok(await callTool(name, params.arguments || {}, client)); }
     catch (e) { return ok({ isError: true, ...text(e.message) }); }
   }
   return err(-32601, 'Method not found: ' + method);
@@ -196,7 +248,9 @@ function start(opts = {}) {
   server = http.createServer(async (req, res) => {
     const url = requestUrl(req, port);
     if (!url) return send(res, 403, { error: 'local clients only' });
-    if (!tokenMatches(req.headers.authorization, getConfig().api?.token)) return send(res, 401, { error: 'unauthorized' });
+    const auth = () => clients.authenticate(req.headers.authorization, getConfig());
+    let client = auth();
+    if (!client) return send(res, 401, { error: 'unauthorized' });
     const session = collection.begin(getConfig);
     const active = () => getConfig().api?.enabled && session.active();
     const inactive = () => send(res, 403, { error: 'collection inactive' });
@@ -206,6 +260,7 @@ function start(opts = {}) {
       if (req.method === 'POST') {
         const chunks = [];
         for await (const c of req) chunks.push(c);
+        if (!(client = auth())) return send(res, 401, { error: 'unauthorized' });
         if (!active()) return inactive();
         const raw = Buffer.concat(chunks).toString('utf8');
         try { body = raw ? JSON.parse(raw) : {}; } catch { return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
@@ -213,16 +268,16 @@ function start(opts = {}) {
       if (url.pathname === '/mcp' && req.method === 'POST') {
         const sessionId = req.headers['mcp-session-id'] || crypto.randomUUID();
         if (Array.isArray(body)) {
-          const out = (await Promise.all(body.map(handleRpc))).filter(Boolean);
+          const out = (await Promise.all(body.map(msg => handleRpc(msg, client)))).filter(Boolean);
           return send(res, 200, out, { 'Mcp-Session-Id': sessionId });
         }
-        const out = await handleRpc(body);
+        const out = await handleRpc(body, client);
         if (!out) return send(res, 202, null, { 'Mcp-Session-Id': sessionId });
         return send(res, 200, out, { 'Mcp-Session-Id': sessionId });
       }
-      if (url.pathname === '/mcp/tools' && req.method === 'GET') return send(res, 200, { tools: TOOLS });
+      if (url.pathname === '/mcp/tools' && req.method === 'GET') return send(res, 200, { tools: availableTools(client) });
       if (url.pathname === '/mcp/call' && req.method === 'POST') {
-        return send(res, 200, await callTool(body.tool || body.name, body.arguments || body.args || {}));
+        return send(res, 200, await callTool(body.tool || body.name, body.arguments || body.args || {}, client));
       }
       return send(res, 404, { error: 'not found' });
     } catch (e) {

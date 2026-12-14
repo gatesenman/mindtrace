@@ -13,7 +13,9 @@ function list() {
     items.push({ id: m.id, type: 'memory', title: m.text, subtitle: `${memory.TYPE_LABEL[m.kind] || m.kind} · 置信 ${(m.confidence || 0).toFixed(2)}${m.source === 'mcp' ? ' · 来自 MCP' : ''}`, conflict: old?.text || null, ts: m.updated_at, confidence: m.confidence, evidence: evidence.list('memory', m.id).slice(0, 2) });
   }
   for (const e of calendar.proposals()) {
-    items.push({ id: e.id, type: e.change_of ? 'calendar_change' : 'calendar', title: e.title, subtitle: `${e.kind_label}${e.start_at ? ' · ' + U.fmtTs(e.start_at) : ''}${e.original ? ' · 原定 ' + U.fmtTs(e.original.start_at) : ''}`, ts: e.created_at, confidence: e.confidence, evidence: e.evidence });
+    items.push({ id: e.id, type: e.change_of ? 'calendar_change' : 'calendar', title: e.title,
+      subtitle: `${e.kind_label}${e.start_at ? ' · ' + U.fmtTs(e.start_at) : ''}${e.original ? ' · 原定 ' + U.fmtTs(e.previous_start_at ?? e.original.start_at) : ''}${e.created_by === 'mcp' ? ' · 来自 MCP' : ''}`,
+      ts: e.created_at, confidence: e.confidence, evidence: e.evidence });
   }
   for (const s of store.all(`SELECT s.*, a.name an, b.name bn, a.type at FROM merge_suggestions s JOIN entities a ON a.id=s.a JOIN entities b ON b.id=s.b WHERE s.status='open' ORDER BY s.created_at DESC LIMIT 100`)) {
     items.push({ id: s.id, type: 'merge', title: `合并「${s.bn}」到「${s.an}」？`, subtitle: s.reason, ts: s.created_at, confidence: s.score, a: s.a, b: s.b });

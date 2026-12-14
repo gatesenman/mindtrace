@@ -1,5 +1,6 @@
 /* v2.3：知识库 · 日历 · 待处理 · 记忆 2.0 · 今日合并视图（沿用 2.2 设计令牌） */
-body { --plan: var(--brand); --plan-soft: var(--brand-soft); --actual: #0F9F6E; --actual-soft: color-mix(in srgb, #0F9F6E 14%, transparent); --meet: #7C3AED; --deadline: #E11D48; --todo-c: #D97706; }
+body { --plan: #3565C2; --plan-soft: color-mix(in srgb, var(--plan) 18%, var(--bg-elevated)); --actual: var(--success); --actual-soft: color-mix(in srgb, var(--actual) 14%, transparent); --meet: #7C3AED; --deadline: var(--danger); --todo-c: var(--warning); }
+body[data-theme="dark"] { --plan: #92B4FF; --meet: #C0A1FF; }
 .v-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .v-grow { flex: 1; min-width: 0; }
 .v-split { display: grid; grid-template-columns: 280px minmax(0, 1fr) 300px; gap: 16px; align-items: start; }

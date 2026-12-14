@@ -1,6 +1,9 @@
 (function () {
   const mt = window.mindtrace; const $ = (id) => document.getElementById(id);
-  if (new URLSearchParams(location.search).get('theme') === 'dark') document.body.classList.add('dark');
+  const appearance = window.matchMedia('(prefers-color-scheme: dark)');
+  const applyTheme = () => document.body.classList.toggle('dark', appearance.matches);
+  appearance.addEventListener('change', applyTheme);
+  applyTheme();
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const K = { web: ['网页', 'var(--web)'], file: ['文件', 'var(--file)'], conversation: ['会话', 'var(--conv)'], code: ['代码', 'var(--code)'], activity: ['活动', 'var(--act)'] };
   const SRC = { window: '窗口', browser: '浏览历史', uia: '界面文字', screenshot: '截图 OCR', document: '文档', clipboard: '复制', note: '笔记', ide: 'IDE', file: '最近文件', download: '下载' };

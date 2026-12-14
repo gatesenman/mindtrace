@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('crypto');
 const screenshotFiles = require('../privacy/screenshotFiles');
 const collection = require('../privacy/collectionSession');
 const store = require('../main/store');
@@ -12,6 +13,10 @@ const { redactText, shouldDropCapture } = require('../privacy/redact');
 const winocr = require('../ocr/winocr');
 const tdedup = require('../ocr/textdedup');
 const gate = require('../net/gate');
+const { isSelfApp } = require('../main/appNames');
+const { parseTitle } = require('../content/titleParse');
+const localVision = require('../ai/localVision');
+const noise = require('../core/noise');
 let lastOcr = { lines: [], text: '', app: '' };
 
 let timer = null;
@@ -20,6 +25,9 @@ let desktopCapturer = null;
 let BrowserWindow = null;
 let visionQueue = Promise.resolve();
 let lastPhash = null;
+let lastLiveFrame = null;
+let liveRetryAfter = 0;
+let activeCapture = null;
 let bus = null;
 
 function shotDir() {
@@ -144,23 +152,76 @@ async function describeShot(cfg, id, file, phash, appName, title, session = coll
   }
 }
 
-function allowedForeground(cfg, current) {
-  if (!/^[1-9]\d*$/.test(current?.wid || '') || !shouldCaptureForApp(cfg, current)) return false;
+function captureMode(cfg, current) {
+  if (!/^[1-9]\d*$/.test(current?.wid || '') || isSelfApp(current)) return null;
   const { app, process, title } = current;
   const privacy = cfg.privacy || {};
   const deny = [...(privacy.blacklistApps || []), ...(privacy.blacklistKeywords || [])];
   const name = `${app || ''} ${process || ''} ${title || ''}`.toLowerCase();
-  if (!title?.trim() || deny.some((value) => value && name.includes(String(value).toLowerCase()))) return false;
+  if (!title?.trim() || deny.some((value) => value && name.includes(String(value).toLowerCase()))) return null;
   const { evaluatePolicy } = require('../pro');
-  const row = { app_name: app, process_name: process, window_title: title };
-  return evaluatePolicy(row, cfg).mode === 'full' && !shouldDropCapture(row, cfg).drop;
+  const row = { type: 'window', app_name: app, process_name: process, window_title: title };
+  if (noise.classify(row).drop || evaluatePolicy(row, cfg).mode !== 'full' || shouldDropCapture(row, cfg).drop) return null;
+  const eligibleForOcr = () => privacy.ocrEngine !== 'off' && winocr.supported() && parseTitle(current)?.kind !== 'browser';
+  if (privacy.liveWindowVision === true) return eligibleForOcr() ? 'live' : null;
+  if (shouldCaptureForApp(cfg, current)) return 'image';
+  // No trusted site URL for screenshots. Leave browser context to the browser collector.
+  if (privacy.expandWindowOcr === true && eligibleForOcr()) return 'ocr';
+  return null;
+}
+
+async function captureWindowText(current, png, now, session, mode, frameKey) {
+  const r = await winocr.recognize(png, { signal: session.signal });
+  const cfg = getConfig();
+  if (!session.active() || captureMode(cfg, current) !== mode) return null;
+  if (!r.ok) { status.ok('screenshots', '本机 OCR 不可用，已跳过画面'); return null; }
+  const row = {
+    type: 'screenshot', app_name: current.app || current.process, process_name: current.process,
+    window_title: current.title, started_at: now, ended_at: now, content: r.text,
+    meta: { content_source: 'ocr', textOnly: true }
+  };
+  if (blockWindowText(row, cfg)) {
+    if (mode === 'live') lastLiveFrame = frameKey;
+    return null;
+  }
+  if (mode === 'live') {
+    let description;
+    try { description = await localVision.describe(png, { signal: session.signal }); }
+    catch (e) {
+      if (session.active()) {
+        liveRetryAfter = Date.now() + 30000;
+        status.err('screenshots', '本机视觉暂不可用。请在设置中检测模型。');
+      }
+      return null;
+    }
+    const latest = getConfig();
+    if (!session.active() || captureMode(latest, current) !== mode) return null;
+    lastLiveFrame = frameKey;
+    if (blockWindowText({ ...row, content: description }, latest)) return null;
+    row.content = description;
+    row.meta.content_source = 'local-vision';
+  }
+  if (!row.content?.trim()) return null;
+  row.content = redactText(row.content);
+  const id = store.insertActivity(row);
+  if (!id) return null;
+  status.ok('screenshots', mode === 'live' ? '本机理解已保存（仅描述）' : '已保存前台窗口文字（未保存图像）');
+  return { id, textOnly: true };
+}
+
+function blockWindowText(row, cfg) {
+  const hay = `${row.window_title || ''}\n${row.content || ''}`.toLowerCase();
+  const forbidden = [...(cfg.privacy?.blacklistKeywords || []), ...(cfg.privacy?.blacklistSites || []),
+    cfg.api?.token, cfg.ai?.apiKey, cfg.calendar?.feedBearerToken, cfg.calendar?.feedLinkToken];
+  return forbidden.some(value => value && hay.includes(String(value).toLowerCase())) ||
+    shouldDropCapture(row, { ...cfg, privacy: { ...cfg.privacy, sensitiveDetection: true } }).drop;
 }
 
 function enqueueVision(id, file, phash, appName, title, session) {
   visionQueue = visionQueue.then(() => describeShot(getConfig(), id, file, phash, appName, title, session)).catch(() => {});
 }
 
-async function capture(force = false) {
+async function captureFrame(force = false) {
   const cfg = getConfig();
   const session = collection.begin(getConfig, 'screenshots');
   if (!session.active()) {
@@ -168,6 +229,7 @@ async function capture(force = false) {
     return null;
   }
   if (!desktopCapturer) return null;
+  if (cfg.privacy?.liveWindowVision === true && Date.now() < liveRetryAfter) return null;
 
   try {
     const idle = await windowTracker.getIdleSeconds();
@@ -176,7 +238,8 @@ async function capture(force = false) {
     if (!force && idle >= idleLimit) return null;
 
     const cur = await windowTracker.getForeground();
-    if (!session.active() || !allowedForeground(cfg, cur)) return null;
+    const mode = session.active() && captureMode(cfg, cur);
+    if (!mode) return null;
 
     const sources = await desktopCapturer.getSources({
       types: ['window'],
@@ -186,18 +249,25 @@ async function capture(force = false) {
     if (!session.active() || matches.length !== 1) return null;
     const foreground = await windowTracker.getForeground();
     const currentConfig = getConfig();
-    if (!session.active() || !allowedForeground(currentConfig, foreground) ||
-        foreground.wid !== cur.wid || foreground.process !== cur.process || foreground.title !== cur.title) return null;
+    if (!session.active() || captureMode(currentConfig, foreground) !== mode ||
+        foreground.wid !== cur.wid || foreground.pid !== cur.pid ||
+        foreground.process !== cur.process || foreground.title !== cur.title) return null;
     const source = matches[0];
     if (source.thumbnail.isEmpty()) return null;
     const png = source.thumbnail.toPNG();
+    const now = Date.now();
+    if (mode === 'live') {
+      const frameKey = `${foreground.wid}:${foreground.process}:${foreground.title}:${createHash('sha256').update(png).digest('hex')}`;
+      if (frameKey === lastLiveFrame) return null;
+      return await captureWindowText(foreground, png, now, session, mode, frameKey);
+    }
     const phash = sampleHash(png);
     if (!force && similar(phash, lastPhash)) {
       status.ok('screenshots', '画面未变，跳过');
       return null;
     }
     lastPhash = phash;
-    const now = Date.now();
+    if (mode === 'ocr') return await captureWindowText(foreground, png, now, session, mode);
     const file = path.join(shotDir(), `shot-${now}.png`);
     screenshotFiles.write(file, png);
     const id = store.insertScreenshot({
@@ -228,27 +298,45 @@ async function capture(force = false) {
   }
 }
 
+async function capture(force = false) {
+  if (activeCapture) return null;
+  const pending = captureFrame(force);
+  activeCapture = pending;
+  try { return await pending; }
+  finally { activeCapture = null; }
+}
+
+let scheduleVersion = 0;
 function start(opts = {}) {
   getConfig = opts.getConfig || getConfig;
   desktopCapturer = opts.desktopCapturer;
   BrowserWindow = opts.BrowserWindow;
   bus = opts.bus || null;
   stop();
-  const tick = () => {
+  const version = scheduleVersion;
+  let nextPurge = 0;
+  const tick = async () => {
     const cfg = getConfig();
-    const sec = cfg.privacy?.screenshotIntervalSec || 300;
-    capture(false);
-    purgeOld(cfg.privacy?.screenshotRetainDays || 14);
-    timer = setTimeout(tick, Math.max(30, sec) * 1000);
+    const live = cfg.privacy?.liveWindowVision === true;
+    await capture(false);
+    if (version !== scheduleVersion) return;
+    if (Date.now() >= nextPurge) {
+      purgeOld(cfg.privacy?.screenshotRetainDays || 14);
+      nextPurge = Date.now() + 3600000;
+    }
+    timer = setTimeout(tick, live ? localVision.INTERVAL_MS : Math.max(30, cfg.privacy?.screenshotIntervalSec || 300) * 1000);
   };
-  timer = setTimeout(tick, 15000);
+  timer = setTimeout(tick, getConfig().privacy?.liveWindowVision === true ? localVision.INTERVAL_MS : 15000);
 }
 
 function stop() {
+  scheduleVersion++;
   if (timer) { clearTimeout(timer); timer = null; }
   winocr.stop();
   lastOcr = { lines: [], text: '', app: '' };
   lastPhash = null;
+  lastLiveFrame = null;
+  liveRetryAfter = 0;
 }
 
 module.exports = { start, stop, capture, shotDir, describeShot, localOcr, _resetOcr: () => { lastOcr = { lines: [], text: '', app: '' }; } };

@@ -13,7 +13,6 @@
 
   titles.insights = ['洞察', '专注会话 · 上下文切换 · 深度工作 · 本周回顾'];
   titles.collect = ['采集中心', '分项开关 · 隐私规则 · 审计日志 · 数据清除'];
-  titles.ai = ['设置', 'AI 模型 · 用量预算 · 任务队列 · 备份 · MCP · 关于'];
 
   const _show = window.showView;
   window.showView = function (name) {
@@ -181,7 +180,8 @@
     $('mcp-url').textContent = info.url;
     $('mcp-state').textContent = info.enabled ? '运行中' : '未启用';
     $('mcp-state').className = 'tag-pill ' + (info.enabled ? 'ok' : '');
-    $('mcp-config').textContent = mcpConfig().replace(/Bearer [A-Za-z0-9]+/g, m => m.slice(0, 13) + '••••••');
+    $('mcp-config').textContent = info.enabled && info.token ? mcpConfig().split(info.token).join('••••••••') : '启用本机 API 后显示连接配置。';
+    $('btn-mcp-copy').disabled = !info.enabled || !info.token;
     $('mcp-tools').innerHTML = '可用工具：' + info.tools.map(t => `<code title="${esc(t.description)}">${esc(t.name)}</code>`).join(' ');
   }
   document.querySelectorAll('[data-mcp]').forEach(c => c.onclick = () => {

@@ -5,11 +5,11 @@
  * https://learn.microsoft.com/en-us/windows/client-management/recall-sensitive-information-filtering
  * 本机规则匹配（无 NPU / MCE），命中则脱敏或整条丢弃。
  */
-const CALENDAR_LINK_SECRET = /\bmtcal_[0-9a-f]{48}\b/gi;
+const LOCAL_INTEGRATION_SECRET = /\b(?:mtcal_[0-9a-f]{48}|mtmcp_[0-9a-f]{64})\b/gi;
 
 function redactText(text, opts = {}) {
   if (!text || typeof text !== 'string') return text;
-  let t = text.replace(CALENDAR_LINK_SECRET, '[敏感-Key]');
+  let t = text.replace(LOCAL_INTEGRATION_SECRET, '[敏感-Key]');
   if (opts.autoRedact === false) return t;
   // China ID
   t = t.replace(/\b\d{17}[\dXx]\b/g, '[敏感-证件号]');
@@ -62,7 +62,8 @@ function detectSensitive(text, { title = '', url = '', app = '' } = {}) {
     }
   }
   if (/(?<![0-9])1[3-9]\d{9}(?![0-9])/.test(s)) hits.push('phone');
-  if (/\bsk-[A-Za-z0-9]{16,}\b|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{20,}\b/.test(s)) hits.push('api-key');
+  if (/\bsk-[A-Za-z0-9]{16,}\b|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{20,}\b/.test(s) ||
+      hay.search(LOCAL_INTEGRATION_SECRET) >= 0) hits.push('api-key');
   if (/验证码\s*[:：是为]?\s*\d{4,8}/.test(s)) hits.push('otp');
   if (looksLikePassword(s, title)) hits.push('password');
   if (/(1password|bitwarden|keepass|网银|网上银行|alipay.*登录)/i.test(hay)) hits.push('sensitive-app');
@@ -72,7 +73,7 @@ function detectSensitive(text, { title = '', url = '', app = '' } = {}) {
 
 /** 是否应整条丢弃（对齐 Recall 默认敏感过滤） */
 function shouldDropCapture(row, cfg = {}) {
-  if (`${row.content || ''} ${row.window_title || row.title || ''} ${row.url || ''}`.search(CALENDAR_LINK_SECRET) >= 0) {
+  if (`${row.content || ''} ${row.window_title || row.title || ''} ${row.url || ''}`.search(LOCAL_INTEGRATION_SECRET) >= 0) {
     return { drop: true, hits: ['api-key'] };
   }
   if (cfg.privacy && cfg.privacy.sensitiveDetection === false) return { drop: false, hits: [] };
