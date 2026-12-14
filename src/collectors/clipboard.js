@@ -50,7 +50,7 @@ async function poll() {
     if (text.length < 2) return;
     const maxLen = cfg.privacy?.clipboardMaxLen || 5000;
     lastText = text;
-    if ([cfg.api?.token, cfg.calendar?.feedBearerToken, cfg.calendar?.feedLinkToken]
+    if (redactText(text, { autoRedact: false }) !== text || [cfg.api?.token, cfg.calendar?.feedBearerToken, cfg.calendar?.feedLinkToken]
       .some(token => token && text.includes(token))) return;
     const src = await sourceAtCopy();
     if (!session.active()) return;

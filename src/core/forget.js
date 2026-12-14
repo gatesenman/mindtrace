@@ -32,7 +32,8 @@ function forgetSubject(target, { purgeRaw = false } = {}) {
         U.tombstone('mem:' + m.dedupe_key, 'memory', null); store.run(`DELETE FROM evidence WHERE owner_type='memory' AND owner_id=?`, [m.id]); store.run(`DELETE FROM memory_events WHERE memory_id=?`, [m.id]); store.run(`DELETE FROM memories WHERE id=?`, [m.id]); n.memories++;
       }
       for (const e of store.all(`SELECT id, dedupe_key FROM calendar_events WHERE ${likeAny('title')} OR ${likeAny('participants')} OR ${likeAny('notes')}`, [...likeP, ...likeP, ...likeP])) {
-        U.tombstone('cal:' + e.dedupe_key, 'calendar', null); store.run(`DELETE FROM evidence WHERE owner_type='calendar' AND owner_id=?`, [e.id]); store.run(`DELETE FROM calendar_events WHERE id=?`, [e.id]); n.calendar++;
+        U.tombstone('cal:' + e.dedupe_key, 'calendar', null);
+        if (require('../calendar').remove(e.id, { forget: true })) n.calendar++;
       }
       for (const c of store.all(`SELECT id, rowid FROM chunks WHERE ${likeAny('text')}`, likeP)) {
         try { store.run(`DELETE FROM chunks_fts WHERE rowid=?`, [c.rowid]); } catch (_) {}
@@ -61,7 +62,10 @@ function cascadeRange(from, to) {
     for (const c of store.all(`SELECT id, rowid FROM chunks WHERE observed_at>=? AND observed_at<?`, [from, to])) { try { store.run(`DELETE FROM chunks_fts WHERE rowid=?`, [c.rowid]); } catch (_) {} store.run(`DELETE FROM mentions WHERE chunk_id=?`, [c.id]); store.run(`DELETE FROM chunks WHERE id=?`, [c.id]); n.chunks++; }
     for (const [tbl, ot, extra] of [['memories', 'memory', "AND IFNULL(source,'auto')='auto' AND IFNULL(locked,0)=0"], ['claims', 'claim', 'AND IFNULL(locked,0)=0'], ['calendar_events', 'calendar', "AND created_by='ai'"]]) {
       const orphans = store.all(`SELECT id FROM ${tbl} t WHERE NOT EXISTS (SELECT 1 FROM evidence e WHERE e.owner_type=? AND e.owner_id=t.id) ${extra}`, [ot]);
-      for (const o of orphans) store.run(`DELETE FROM ${tbl} WHERE id=?`, [o.id]);
+      for (const o of orphans) {
+        if (ot === 'calendar') require('../calendar').remove(o.id, { forget: true });
+        else store.run(`DELETE FROM ${tbl} WHERE id=?`, [o.id]);
+      }
       n[tbl === 'calendar_events' ? 'calendar' : tbl] = orphans.length;
     }
     store.run(`DELETE FROM episodes WHERE start_at>=? AND start_at<?`, [from, to]);

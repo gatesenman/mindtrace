@@ -836,6 +836,15 @@ function registerV23Ipc() {
     return { id: v23.calendar.create({ ...ev, start_at: start ?? null, end_at: end ?? null, status: 'confirmed' }, { by: 'user' }) };
   });
   h('v23-calendar-update', (_e, { id, patch }) => ({ ok: v23.calendar.update(id, patch) }));
+  const mcpClients = require('../mcp/clients');
+  h('v23-calendar-share', (_e, { id, project }) => ({
+    ok: v23.calendar.update(id, { project_id: mcpClients.projectName(project) })
+  }));
+  h('v23-calendar-history', (_e, id) => {
+    const event = v23.calendar.row(id);
+    if (!event || event.change_of) return { ok: false };
+    return { ok: true, source: v23.calendar.scheduleSource(event), history: v23.calendar.scheduleHistory(id) };
+  });
   h('v23-calendar-complete', (_e, id) => ({ ok: v23.calendar.complete(id) }));
   h('v23-calendar-delete', (_e, id) => ({ ok: v23.calendar.remove(id) }));
   h('v23-calendar-snooze', (_e, { id, minutes }) => ({ until: v23.calendar.snooze(id, minutes || 10) }));
@@ -863,6 +872,25 @@ function registerV23Ipc() {
   };
   h('v23-calendar-feed-link-enabled', (_e, enabled) => updateCalendarFeedLink(enabled, false));
   h('v23-calendar-feed-rotate', () => updateCalendarFeedLink(config.calendar?.feedLinkEnabled, true));
+  h('v23-mcp-calendar-clients', () => ({
+    port: (config.api?.port || 17321) + 1,
+    enabled: !!config.api?.enabled,
+    clients: mcpClients.list(config).map(({ id, label, project, propose }) => ({ id, label, project, propose }))
+  }));
+  const saveCalendarClients = (clients) => {
+    const next = { ...config, api: { ...config.api, calendarClients: clients } };
+    saveConfig(next);
+    config = next;
+  };
+  h('v23-mcp-calendar-create', (_e, args) => {
+    const { client, token } = mcpClients.create(args);
+    saveCalendarClients([...mcpClients.list(config), client]);
+    return { ok: true, token };
+  });
+  h('v23-mcp-calendar-revoke', (_e, id) => {
+    saveCalendarClients(mcpClients.list(config).filter(client => client.id !== id));
+    return { ok: true };
+  });
   // 待处理
   h('v23-inbox', () => v23.inbox.list().map(i => ({ ...i, demo: v23.demo.isDemo({ memory: 'memories', calendar: 'calendar_events', calendar_change: 'calendar_events', merge: 'merge_suggestions', conflict: 'claims' }[i.type], i.id) || (i.type === 'conflict' && v23.demo.isDemo('claims', i.id)) })));
   h('v23-inbox-counts', () => v23.inbox.counts());
@@ -922,6 +950,7 @@ function registerIpc() {
     config: {
       ...config,
       ai: { ...config.ai, apiKey: config.ai.apiKey ? '••••' + config.ai.apiKey.slice(-4) : '' },
+      api: { ...config.api, calendarClients: undefined },
       calendar: { ...config.calendar, feedToken: undefined, feedBearerToken: undefined, feedLinkToken: undefined }
     },
     configRawKeySet: !!config.ai.apiKey,

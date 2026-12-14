@@ -76,7 +76,10 @@ const ALTERS = [
   ['memories', 'last_used_at INTEGER'], ['memories', 'valid_from INTEGER'], ['memories', 'valid_to INTEGER'],
   ['memories', 'superseded_by TEXT'], ['memories', "source TEXT DEFAULT 'auto'"], ['memories', "sensitivity TEXT DEFAULT 'normal'"],
   ['memories', 'pinned INTEGER DEFAULT 0'], ['memories', 'locked INTEGER DEFAULT 0'], ['memories', 'conflict_with TEXT'],
-  ['memories', 'evidence_count INTEGER DEFAULT 0']
+  ['memories', 'evidence_count INTEGER DEFAULT 0'],
+  ['calendar_events', 'schedule_version INTEGER NOT NULL DEFAULT 1'],
+  ['calendar_events', 'confirmed_at INTEGER'],
+  ['calendar_events', 'previous_start_at INTEGER'], ['calendar_events', 'previous_end_at INTEGER']
 ];
 
 let done = false;

@@ -225,7 +225,25 @@
             <p class="tiny muted">默认关闭；可用 Authorization 请求头订阅本机日历。开启后令牌会出现在链接中，日历应用可能保存或同步链接；重新生成或关闭会撤销旧链接。</p>
             <input class="v-input" id="cal-feed-url" aria-label="本机日历订阅地址" readonly style="width:100%;margin-bottom:8px">
             <div class="v-row" style="flex-wrap:wrap"><button class="btn sm" id="cal-feed" disabled>复制订阅链接</button><button class="btn sm" id="cal-feed-rotate" disabled>重新生成链接</button><button class="btn sm" id="cal-feed-auth">复制 Authorization 值</button><button class="btn sm" id="cal-ics">导出 .ics</button></div>
-          </div></div></div>`;
+          </div>
+          <details class="card" id="cal-mcp" style="margin-top:12px">
+            <summary>项目日程 MCP 客户端</summary>
+            <p class="tiny muted" id="cal-mcp-address"></p>
+            <p class="tiny muted">在日程详情中填写同一项目名称，即可向该客户端分享。改期建议须在「待处理」确认。</p>
+            <form id="cal-mcp-form">
+              <div class="field"><label for="cal-mcp-label">客户端名称</label><input class="v-input" id="cal-mcp-label" maxlength="60" required></div>
+              <div class="field"><label for="cal-mcp-project">项目名称</label><input class="v-input" id="cal-mcp-project" maxlength="60" required></div>
+              <label class="v-row tiny"><input id="cal-mcp-propose" type="checkbox">允许提交改期建议</label>
+              <button class="btn sm" type="submit">生成令牌</button>
+            </form>
+            <div id="cal-mcp-secret" hidden>
+              <p class="tiny muted">此令牌只显示一次。用作 Authorization 请求头。</p>
+              <label for="cal-mcp-token" class="tiny">Authorization</label>
+              <input class="v-input" id="cal-mcp-token" readonly>
+              <button class="btn sm" id="cal-mcp-copy">复制</button>
+            </div>
+            <div id="cal-mcp-list"></div>
+          </details></div></div>`;
         $('cal-mode').addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if (!b) return; CAL.mode = b.dataset.m; $('cal-mode').querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b)); CAL.load(); });
         root.querySelector('[data-nav="-1"]').parentElement.addEventListener('click', (e) => { const b = e.target.closest('[data-nav]'); if (!b) return; const n = Number(b.dataset.nav); if (n === 0) CAL.cursor = Date.now(); else { if (CAL.mode === 'month') { const d = new Date(CAL.cursor); d.setMonth(d.getMonth() + n); CAL.cursor = d.getTime(); } else CAL.cursor += n * (CAL.mode === 'day' ? 1 : CAL.mode === 'week' ? 7 : 14) * DAY; } CAL.load(); });
         const q = $('cal-quick');
@@ -256,9 +274,60 @@
         copy.onclick = async () => { await navigator.clipboard.writeText(feed.link || feed.url); toast(feed.apiEnabled ? '订阅链接已复制' : '订阅链接已复制（需在 设置 → 集成 中开启本机 API）', { type: 'success' }); };
         $('cal-feed-auth').onclick = async () => { const f = await call('v23-calendar-feed', { includeBearer: true }); if (!f?.token) return toast(f?.error || '无法读取订阅令牌'); await navigator.clipboard.writeText('Bearer ' + f.token); toast('Authorization 值已复制，请勿分享', { type: 'success' }); };
         updateFeed('v23-calendar-feed');
+        const refreshClients = async () => {
+          const state = await call('v23-mcp-calendar-clients');
+          if (!state?.clients) return toast(state?.error || '无法读取客户端');
+          $('cal-mcp-address').textContent = state.enabled ? `http://127.0.0.1:${state.port}/mcp` : '请先在设置中启用本机 API';
+          $('cal-mcp-list').innerHTML = state.clients.map(c => `<div class="v-row"><span class="v-grow tiny">${esc(c.label)} · ${esc(c.project)} · ${c.propose ? '读取和建议改期' : '只读'}</span><button class="btn sm" data-revoke="${esc(c.id)}">撤销</button></div>`).join('');
+        };
+        const clearClientToken = () => {
+          $('cal-mcp-token').value = '';
+          $('cal-mcp-secret').hidden = true;
+        };
+        $('cal-mcp').addEventListener('toggle', () => {
+          if ($('cal-mcp').open) refreshClients();
+          else clearClientToken();
+        });
+        $('cal-mcp-form').onsubmit = async (event) => {
+          event.preventDefault();
+          const btn = event.submitter;
+          if (btn) btn.disabled = true;
+          try {
+            const result = await call('v23-mcp-calendar-create', {
+              label: $('cal-mcp-label').value, project: $('cal-mcp-project').value, propose: $('cal-mcp-propose').checked
+            });
+            if (!result?.ok) return toast(result?.error || '无法生成令牌');
+            if ($('cal-mcp').open) {
+              $('cal-mcp-token').value = 'Bearer ' + result.token;
+              $('cal-mcp-secret').hidden = false;
+            }
+            event.target.reset();
+            await refreshClients();
+          } finally { if (btn) btn.disabled = false; }
+        };
+        $('cal-mcp-copy').onclick = async () => {
+          try { await navigator.clipboard.writeText($('cal-mcp-token').value); toast('已复制 Authorization 值'); }
+          catch (_) { $('cal-mcp-token').select(); toast('请手动复制 Authorization 值'); }
+        };
+        $('cal-mcp-list').onclick = async (event) => {
+          const id = event.target.closest('[data-revoke]')?.dataset.revoke;
+          if (!id) return;
+          const result = await call('v23-mcp-calendar-revoke', id);
+          if (!result?.ok) return toast(result?.error || '撤销失败');
+          clearClientToken();
+          await refreshClients();
+        };
         $('cal-ics').onclick = () => exportIcs();
         $('cal-body').addEventListener('click', (e) => { const ev = e.target.closest('[data-ev]'); if (ev) { CAL.pop(ev.dataset.ev, e); return; } const dc = e.target.closest('[data-day]'); if (dc) { CAL.cursor = Number(dc.dataset.day); CAL.mode = 'day'; $('cal-mode').querySelectorAll('button').forEach(x => x.classList.toggle('active', x.dataset.m === 'day')); CAL.load(); } });
-        $('cal-props').addEventListener('click', async (e) => { const b = e.target.closest('[data-pa]'); if (!b) return; await call('v23-inbox-act', { type: b.dataset.type, id: b.dataset.id, action: b.dataset.pa }); toast(b.dataset.pa === 'accept' ? '已加入日历' : '已忽略，不会再提示', { type: 'success' }); CAL.load(); refreshBadge(); });
+        $('cal-props').addEventListener('click', async (e) => {
+          const b = e.target.closest('[data-pa]');
+          if (!b) return;
+          const result = await call('v23-inbox-act', { type: b.dataset.type, id: b.dataset.id, action: b.dataset.pa });
+          if (!result?.ok) return toast(result?.error || '日程已变更，无法处理此建议');
+          toast(b.dataset.pa === 'accept' ? '日程已更新' : '已忽略', { type: 'success' });
+          CAL.load();
+          refreshBadge();
+        });
       }
       $('cal-label').textContent = CAL.label();
       const [a, b] = CAL.range();
@@ -336,12 +405,39 @@
       el.innerHTML = `<div class="v-row"><span class="v-pill ${e.kind === 'meeting' ? 'violet' : e.kind === 'deadline' ? 'danger' : 'brand'}">${KIND[e.kind] || e.kind}</span>${e.status === 'proposed' ? '<span class="v-pill warn">AI 建议</span>' : ''}${demoTag(e)}<span class="v-grow"></span><button class="icon-btn" data-a="x" aria-label="关闭">×</button></div>
         <h4 style="margin-top:8px">${esc(e.title)}</h4><div class="tiny muted">${ymd(e.start_at)} ${e.all_day ? '全天' : hm(e.start_at) + (e.end_at ? ' – ' + hm(e.end_at) : '')}${e.rrule ? ' · 重复' : ''} · 时间${{ exact: '明确', date_only: '仅日期', fuzzy: '模糊', none: '未定' }[e.time_certainty] || '明确'}</div>
         ${e.participants?.length ? `<div class="tiny" style="margin-top:6px">参与：${esc(e.participants.join('、'))}</div>` : ''}${e.notes ? `<div class="v-quote">${esc(e.notes)}</div>` : ''}${e.source_app ? `<div class="tiny muted" style="margin-top:6px">来源：${esc(e.source_app)} · 置信 ${(e.confidence || 0).toFixed(2)}</div>` : ''}
+        ${e.status === 'confirmed' && !e.change_of ? `<div class="field"><label for="cal-share-project">MCP 分享项目（留空取消分享）</label><div class="v-row"><input class="v-input v-grow" id="cal-share-project" maxlength="60" value="${esc(e.project_id)}"><button class="btn sm" data-a="share">保存</button></div></div>` : ''}
+        ${e.change_of ? '' : '<button class="btn sm ghost" data-a="history">出处与改期历史</button><div data-history class="tiny"></div>'}
         <div class="v-row" style="margin-top:12px">${e.status === 'proposed' ? `<button class="btn sm primary" data-a="accept">确认</button><button class="btn sm" data-a="dismiss">忽略</button>` : `<button class="btn sm primary" data-a="done">${e.status === 'done' ? '已完成' : '标记完成'}</button><button class="btn sm" data-a="snooze">提前提醒 / 稍后</button>`}<span class="v-grow"></span><button class="btn sm ghost" data-a="del" style="color:var(--danger)">删除</button></div>`;
       document.body.appendChild(el);
-      const r = ev.target.getBoundingClientRect(); el.style.left = Math.min(window.innerWidth - 336, r.right + 8) + 'px'; el.style.top = Math.min(window.innerHeight - el.offsetHeight - 12, r.top) + 'px';
+      const r = ev.target.getBoundingClientRect();
+      el.style.maxHeight = 'calc(100vh - 24px)';
+      el.style.overflowY = 'auto';
+      el.style.left = Math.max(0, Math.min(window.innerWidth - el.offsetWidth - 12, r.right + 8)) + 'px';
+      el.style.top = Math.max(0, Math.min(window.innerHeight - el.offsetHeight - 12, r.top)) + 'px';
       el.addEventListener('click', async (x) => {
+        const source = x.target.closest('[data-cal-source]')?.dataset.calSource;
+        if (source) { el.remove(); showView('timeline'); loadTimeline({ focusId: source, forceDay: true }); return; }
         const a = x.target.closest('[data-a]')?.dataset.a; if (!a) return;
-        if (a === 'accept') await call('v23-inbox-act', { type: e.change_of ? 'calendar_change' : 'calendar', id: e.id, action: 'accept' });
+        if (a === 'history') {
+          const r = await call('v23-calendar-history', e.id);
+          if (!r?.ok) return toast(r?.error || '无法读取日程出处');
+          const { source, history } = r;
+          const fmt = ts => ts == null ? '未定' : `${ymd(ts)} ${hm(ts)}`;
+          el.querySelector('[data-history]').innerHTML = `<p>当前出处 · ${esc({ mcp: 'MCP 建议', ai: 'AI 提取', user: '用户录入' }[source.origin] || source.origin)}${source.confirmedByUser ? ' · 用户确认' : ''}</p>`
+            + source.evidence.map(item => `<p>${esc(item.app_name)} ${esc(fmt(item.ts))} ${esc(item.quote)} ${item.started_at && item.event_id ? `<button class="btn sm ghost" data-cal-source="${esc(item.event_id)}">打开原记录</button>` : ''}</p>`).join('')
+            + history.filter(v => v.previous_start_at != null).map(v => `<p>第 ${v.schedule_version} 版（已取代）· ${fmt(v.previous_start_at)} → ${fmt(v.start_at)}</p>`).join('');
+          el.style.top = Math.max(0, Math.min(r.bottom, window.innerHeight - el.offsetHeight - 12)) + 'px';
+          return;
+        }
+        if (a === 'share') {
+          const result = await call('v23-calendar-share', { id: e.id, project: el.querySelector('#cal-share-project').value });
+          if (!result?.ok) return toast(result?.error || '无法保存分享范围');
+          toast('已保存分享范围');
+        }
+        if (a === 'accept') {
+          const result = await call('v23-inbox-act', { type: e.change_of ? 'calendar_change' : 'calendar', id: e.id, action: 'accept' });
+          if (!result?.ok) return toast(result?.error || '日程已变更，无法采纳此建议');
+        }
         if (a === 'dismiss') await call('v23-inbox-act', { type: 'calendar', id: e.id, action: 'reject' });
         if (a === 'done') await call('v23-calendar-complete', e.id);
         if (a === 'snooze') { await call('v23-calendar-snooze', { id: e.id, minutes: 10 }); toast('将在 10 分钟后提醒', { type: 'success' }); }
@@ -385,7 +481,10 @@
         let extra = {};
         if (type === 'conflict') { const sel = it.querySelector('input[type=radio]:checked'); if (!sel) { toast('请先选择要保留的值', { type: 'info' }); return; } extra = { keep: sel.value }; }
         const r = await call('v23-inbox-act', { type, id, action: b.dataset.a, extra });
-        if (r?.ok === false) { toast('操作失败', { type: 'error' }); return; }
+        if (!r?.ok) {
+          toast(r?.error || (type === 'calendar_change' ? '日程已变更，无法采纳此建议' : '无法处理此建议'), { type: 'error' });
+          return;
+        }
         it.style.opacity = '.4'; toast({ accept: '已确认', reject: '已忽略', never: '已拒绝，不再提示' }[b.dataset.a], { type: 'success' });
         setTimeout(() => { INBOX.load(); refreshBadge(); }, 180);
       };

@@ -43,12 +43,17 @@ function ingest(cand, ctx = {}) {
   const type = TYPES.includes(cand.type) ? cand.type : 'fact_self';
   const s = cand.subject || 'user', p = cand.predicate || TYPE_LABEL[type], o = cand.object || cand.text;
   const key = spoKey(s, p, o);
+  const sensitivity = cand.private ? 'private' : 'normal';
   if (U.tombstoned('mem:' + key) || U.tombstoned(spKey(s, p) + ':' + key)) return { op: 'SKIP', reason: 'tombstone' };
   const addEv = (id) => { for (const ev of (ctx.eventIds || []).slice(0, 3)) evidence.add('memory', id, { chunkId: ctx.chunkId, eventId: ev, ts, quote: cand.quote }); if (!(ctx.eventIds || []).length) evidence.add('memory', id, { chunkId: ctx.chunkId || null, ts, quote: cand.quote || cand.text }); store.run(`UPDATE memories SET evidence_count=(SELECT COUNT(*) FROM evidence WHERE owner_type='memory' AND owner_id=? AND polarity=1) WHERE id=?`, [id, id]); };
 
   // 1) 完全相同 → NOOP + 强化
-  const same = store.get(`SELECT * FROM memories WHERE dedupe_key=? AND status IN ('active','pending')`, [key]);
+  const sameStatus = source === 'mcp'
+    ? "status='pending' AND source='mcp'"
+    : "(status='active' OR (status='pending' AND IFNULL(source,'auto')<>'mcp'))";
+  const same = store.get(`SELECT * FROM memories WHERE dedupe_key=? AND IFNULL(sensitivity,'normal')=? AND ${sameStatus}`, [key, sensitivity]);
   if (same) {
+    if (source === 'mcp') return { op: 'NOOP', id: same.id, status: 'pending' };
     const conf = decay.reinforce(same.confidence || 0.5, cand.confidence || 0.6);
     store.run(`UPDATE memories SET confidence=?, last_seen_at=?, strength=1, updated_at=? WHERE id=?`, [conf, ts, Date.now(), same.id]);
     addEv(same.id); logEv(same.id, 'reinforce', { confidence: same.confidence }, { confidence: conf });
@@ -58,8 +63,9 @@ function ingest(cand, ctx = {}) {
   // 2) 同主体同谓词（单值）不同对象 → SUPERSEDE / CONFLICT
   let op = 'ADD'; let old = null;
   if (SINGLE.has(p) || type === 'relationship') {
-    old = store.get(`SELECT * FROM memories WHERE IFNULL(subject_entity_id,'user')=? AND predicate=? AND status IN ('active','pending') ORDER BY updated_at DESC LIMIT 1`, [s, p]);
-    if (old) op = (!old.locked && (cand.confidence || 0) >= 0.8) ? 'SUPERSEDE' : 'CONFLICT';
+    old = store.get(`SELECT * FROM memories WHERE IFNULL(subject_entity_id,'user')=? AND predicate=? AND IFNULL(sensitivity,'normal')=? AND dedupe_key<>?
+      AND (status='active' OR (?<>'mcp' AND status='pending' AND IFNULL(source,'auto')<>'mcp')) ORDER BY updated_at DESC LIMIT 1`, [s, p, sensitivity, key, source]);
+    if (old) op = (source !== 'mcp' && !old.locked && (cand.confidence || 0) >= 0.8) ? 'SUPERSEDE' : 'CONFLICT';
   }
   const conf = cand.confidence ?? 0.7;
   let status = 'active';
@@ -69,7 +75,7 @@ function ingest(cand, ctx = {}) {
   if (op === 'SUPERSEDE' && old?.status === 'active' && source !== 'mcp') status = 'active';
   const id = U.uid(); const now = Date.now();
   store.run(`INSERT INTO memories (id,kind,text,confidence,evidence,status,dedupe_key,created_at,updated_at,subject_entity_id,predicate,object,importance,strength,last_seen_at,valid_from,source,sensitivity,conflict_with) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    [id, type, cand.text.slice(0, 300), conf, null, status, key, now, now, s === 'user' ? null : s, p, String(o).slice(0, 120), cand.importance ?? (type === 'decision' ? 0.8 : 0.5), 1, ts, ts, source, cand.private ? 'private' : 'normal', op === 'CONFLICT' ? old.id : null]);
+    [id, type, cand.text.slice(0, 300), conf, null, status, key, now, now, s === 'user' ? null : s, p, String(o).slice(0, 120), cand.importance ?? (type === 'decision' ? 0.8 : 0.5), 1, ts, ts, source, sensitivity, op === 'CONFLICT' ? old.id : null]);
   addEv(id); indexMem(id);
   logEv(id, op === 'ADD' ? 'add' : op.toLowerCase(), old ? { id: old.id, text: old.text } : null, { text: cand.text, status }, source);
   if (op === 'SUPERSEDE') {
@@ -97,7 +103,34 @@ function edit(id, patch = {}) {
   logEv(id, 'edit', { text: m.text }, { text }, 'user'); indexMem(id);
   return true;
 }
-function approve(id) { store.run(`UPDATE memories SET status='active', updated_at=? WHERE id=?`, [Date.now(), id]); logEv(id, 'approve', null, null, 'user'); return true; }
+function approve(id) {
+  return store.transaction(() => {
+    const proposal = store.get(`SELECT * FROM memories WHERE id=? AND status='pending'`, [id]);
+    if (!proposal) return false;
+    const now = Date.now();
+    if (proposal.source === 'mcp') {
+      const duplicate = store.get(`SELECT id FROM memories WHERE status='active' AND dedupe_key=? AND IFNULL(sensitivity,'normal')=?`,
+        [proposal.dedupe_key, proposal.sensitivity || 'normal']);
+      if (duplicate) {
+        store.run(`UPDATE memories SET status='superseded', superseded_by=?, valid_to=?, updated_at=? WHERE id=?`, [duplicate.id, now, now, id]);
+        logEv(id, 'approve-duplicate', null, { by: duplicate.id }, 'user');
+        return true;
+      }
+      if (SINGLE.has(proposal.predicate) || proposal.kind === 'relationship') {
+        const current = store.get(`SELECT id,locked FROM memories WHERE status='active' AND subject_entity_id IS ? AND predicate=? AND IFNULL(sensitivity,'normal')=? ORDER BY updated_at DESC LIMIT 1`,
+          [proposal.subject_entity_id, proposal.predicate, proposal.sensitivity || 'normal']);
+        if (current?.locked || (current && current.id !== proposal.conflict_with)) return false;
+        if (current) {
+          store.run(`UPDATE memories SET status='superseded', superseded_by=?, valid_to=?, updated_at=? WHERE id=?`, [id, now, now, current.id]);
+          logEv(current.id, 'superseded', null, { by: id }, 'user');
+        }
+      }
+    }
+    store.run(`UPDATE memories SET status='active', conflict_with=NULL, updated_at=? WHERE id=?`, [now, id]);
+    logEv(id, 'approve', null, null, 'user');
+    return true;
+  });
+}
 function reject(id, { never = false } = {}) {
   const m = store.get(`SELECT * FROM memories WHERE id=?`, [id]); if (!m) return false;
   store.run(`UPDATE memories SET status='rejected', updated_at=? WHERE id=?`, [Date.now(), id]);
@@ -155,8 +188,13 @@ function recall(query, { budget = 2000, scope = 'mcp', includeHistory = false } 
   const rows = ids.length ? store.all(`SELECT * FROM memories WHERE id IN (${ids.map(() => '?').join(',')})`, ids) : [];
   const mems = rows.filter(m => statusSet.includes(m.status) && (scope !== 'mcp' || m.sensitivity !== 'private')).sort((a, b) => score(b, now) - score(a, now));
   const memories = [];
-  for (const m of mems) { const t = U.estTokens(fmtMem(m)) + 4; if (used + t > budget) break; used += t; memories.push({ id: m.id, type: m.kind, text: m.text, status: m.status, confidence: +(m.confidence || 0).toFixed(2), valid_from: m.valid_from, valid_to: m.valid_to }); }
-  if (memories.length) store.run(`UPDATE memories SET last_used_at=? WHERE id IN (${memories.map(() => '?').join(',')})`, [now, ...memories.map(m => m.id)]);
+  for (const m of mems) {
+    const t = U.estTokens(fmtMem(m)) + 4;
+    if (used + t > budget) break;
+    used += t;
+    memories.push({ id: m.id, type: m.kind, text: m.text, status: m.status, confidence: +(m.confidence || 0).toFixed(2),
+      valid_from: m.valid_from, valid_to: m.valid_to, source: m.source, evidence_count: m.evidence_count });
+  }
   const episodes = [];
   for (const e of store.all(`SELECT * FROM episodes WHERE title LIKE ? OR summary LIKE ? ORDER BY start_at DESC LIMIT 10`, ['%' + query + '%', '%' + query + '%'])) {
     const t = U.estTokens(e.title + e.summary); if (used + t > budget) break; used += t; episodes.push({ title: e.title, summary: e.summary, start: U.fmtTs(e.start_at), end: U.fmtTs(e.end_at) });

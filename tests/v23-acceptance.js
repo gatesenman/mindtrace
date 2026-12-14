@@ -198,6 +198,20 @@ app.whenReady().then(async () => {
     const recall9 = memory.recall('私密', { scope: 'mcp' });
     pass('MEM-09 MCP remember → 待审核；MCP 范围排除私密', store.get(`SELECT status FROM memories WHERE id=?`, [r9.id]).status === 'pending' && !recall9.memories.some(m => m.id === r9p.id));
 
+    const fact = (city) => ({ type: 'fact_self', predicate: '所在城市', object: city, text: `我住在${city}`, confidence: 0.96 });
+    const confirmed = memory.ingest(fact('杭州'), { source: 'user' });
+    const before = memory.get(confirmed.id);
+    const duplicate = memory.ingest(fact('杭州'), { source: 'mcp' });
+    const change = memory.ingest(fact('苏州'), { source: 'mcp' });
+    const pending = [duplicate, change].every(m => m.id !== confirmed.id && memory.get(m.id).status === 'pending');
+    const untouched = JSON.stringify(memory.get(confirmed.id)) === JSON.stringify(before);
+    const retrieved = memory.recall('所在城市').memories;
+    const hidden = retrieved.some(m => m.id === confirmed.id) &&
+      !retrieved.some(m => m.id === change.id || m.id === duplicate.id) && memory.get(confirmed.id).last_used_at === before.last_used_at;
+    const approved = memory.approve(duplicate.id) && memory.approve(change.id);
+    pass('MEM-13 外部重复与改写均单独审核；批准后才取代', pending && untouched && hidden && approved &&
+      memory.get(confirmed.id).superseded_by === change.id && memory.get(change.id).status === 'active');
+
     const fromT = D('2026-10-11T08:00:00'), toT = D('2026-10-11T09:30:00');
     act({ ts: D('2026-10-11T08:30:00'), app: 'Notepad', title: '晨间', text: '我偏好在早上处理邮件，下午留给深度工作。' });
     await run();
@@ -311,6 +325,84 @@ app.whenReady().then(async () => {
         missing.status === 401 && wrong.status === 401 && unconfigured.status === 401 &&
         origin.status === 403 && host.status === 403 && paused.status === 403 && revoked.status === 403);
     }
+
+    const clients = require('../src/mcp/clients');
+    const reports = require('../src/core/reports');
+    const editor = clients.create({ label: '助手 A', project: '发布', propose: true });
+    const reader = clients.create({ label: '助手 B', project: '发布' });
+    const other = clients.create({ label: '助手 C', project: '财务', propose: true });
+    const { redactText, shouldDropCapture } = require('../src/privacy/redact');
+    const tokenCopy = 'Bearer ' + editor.token;
+    const privacyOff = { privacy: { sensitiveDetection: false, autoRedact: false } };
+    pass('项目令牌只存哈希，始终从采集内容中屏蔽',
+      !JSON.stringify(editor.client).includes(editor.token) &&
+      shouldDropCapture({ content: tokenCopy }, privacyOff).drop &&
+      !redactText(tokenCopy, privacyOff.privacy).includes(editor.token));
+    localCfg.api.calendarClients = [editor.client, reader.client, other.client];
+    const meetingId = t13[0].id;
+    calendar.update(meetingId, { project_id: '发布' });
+    calendar.update(privateEvent, { project_id: '发布' });
+    calendar.update(proposedEvent, { project_id: '发布' });
+    const weekly = reports.draftWeekly('2026-10-15');
+    const requests = async (who, method, params) => {
+      const authorization = 'Bearer ' + (who?.token || localCfg.api.token);
+      const request = await fetch(`http://127.0.0.1:${apiPort + 1}/mcp`, { method: 'POST',
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+      return { status: request.status, ...await request.json() };
+    };
+    const tool = (who, name, args) => requests(who, 'tools/call', { name, arguments: args });
+    const data = r => r.result?.isError || !r.result ? null : JSON.parse(r.result.content[0].text);
+    const windowArgs = { from: '2026-10-12', days: 7 };
+    const plan = async (who, args = {}) => data(await tool(who, 'get_calendar', { ...windowArgs, ...args }));
+    const scoped = await plan(reader, { include_proposed: true });
+    const publicSources = (await plan(null)).plan.find(e => e.id === meetingId)?.evidence || [];
+    const event = scoped.plan.find(e => e.id === meetingId);
+    const menu = (await requests(reader, 'tools/list')).result.tools.map(t => t.name);
+    const forbidden = await tool(editor, 'get_timeline', {});
+    const legacyForbidden = await get(endpoints[0], { Authorization: 'Bearer ' + editor.token });
+    pass('MCP 项目令牌隔离工具、活动轨和其他项目；私密和草案日程不共享',
+      JSON.stringify(menu) === '["get_calendar"]' && !!forbidden.error && legacyForbidden.status === 401 &&
+      scoped.actual.length === 0 && scoped.plan.length === 1 && event?.version === 2 &&
+      (await plan(other)).plan.length === 0 && publicSources.some(s => s.activity?.startsWith('mt://event/')) &&
+      event.evidence.length > 0 && event.evidence.every(s => !s.activity && !s.quote));
+    const changeArgs = { id: meetingId, reference: event?.reference, start: '2026-10-16T16:00:00+08:00' };
+    const readerDenied = await tool(reader, 'propose_calendar_change', changeArgs);
+    const projectDenied = await tool(other, 'propose_calendar_change', changeArgs);
+    const proposed = data(await tool(editor, 'propose_calendar_change', changeArgs));
+    const repeatedChange = data(await tool(editor, 'propose_calendar_change', changeArgs));
+    const conflicting = data(await tool(editor, 'propose_calendar_change', { ...changeArgs, start: '2026-10-16T17:00:00+08:00' }));
+    const beforeApproval = (await plan(editor)).plan.find(e => e.id === meetingId);
+    const reportBefore = store.getJournalById(weekly.journalId);
+    const accepted = proposed && inbox.act('calendar_change', proposed.id, 'accept');
+    const stale = await tool(editor, 'propose_calendar_change', changeArgs);
+    const reportAfter = store.getJournalById(weekly.journalId);
+    const currentOnly = (await plan(editor)).plan.find(e => e.id === meetingId);
+    const withHistory = (await plan(editor, { include_history: true })).plan.find(e => e.id === meetingId);
+    const staleApproval = conflicting && inbox.act('calendar_change', conflicting.id, 'accept');
+    pass('MCP 改期须经确认；过期引用和过期建议均不可覆盖当前日程',
+      !!readerDenied.error && projectDenied.result?.isError && proposed?.status === 'proposed' &&
+      repeatedChange?.id === proposed.id && beforeApproval?.start === event?.start && accepted && !staleApproval &&
+      stale.result?.isError && currentOnly?.start === '2026-10-16T08:00:00.000Z' && currentOnly.version === 3 &&
+      !currentOnly.history && withHistory.history.some(v => v.start === event.start && v.status === 'superseded'));
+    const refreshed = reports.draftWeekly('2026-10-15');
+    pass('仅引用旧会议的周报待复核；重新生成使用新版本',
+      JSON.parse(reportBefore.stats).meetingVersions?.[meetingId] === 2 && !reportBefore.content.includes('待复核') &&
+      reportAfter.content.includes('待复核') && JSON.parse(reportAfter.stats).reviewRequired &&
+      refreshed.stats.meetingVersions?.[meetingId] === 3 && !refreshed.markdown.includes('待复核'));
+    const originalNotice = calendar.ingest({ kind: 'meeting', title: t13[0].title, start: t13[0].start_at });
+    pass('旧时间的重复通知不会重建已取代的日程', originalNotice.reason === 'old-schedule');
+    localCfg.privacy.paused = true;
+    const scopedPaused = await requests(editor, 'tools/list');
+    localCfg.privacy.paused = false;
+    localCfg.api.calendarClients = [reader.client, other.client];
+    pass('MCP 项目令牌暂停、单独撤销立即生效',
+      scopedPaused.status === 403 && (await requests(editor, 'tools/list')).status === 401 &&
+      (await requests(reader, 'tools/list')).status === 200);
+    const forgotten = forget.forgetSubject(t13[0].title);
+    pass('遗忘会议同时清除改期历史和含会议标题的周报草稿',
+      forgotten.calendar > 0 && !calendar.row(meetingId) && !calendar.scheduleHistory(meetingId).length &&
+      !store.getJournalById(weekly.journalId));
 
     act({ ts: ANCHOR - 50000, app: '微信', title: '私聊', text: '明天上午10点去医院复查，验证码是 884512。', meta: { sensitive: true } });
     await run();
